@@ -1,0 +1,30 @@
+# Rust build artifacts
+/target
+/dist
+**/*.rs.bk
+*.pdb
+
+# Local configuration & secrets
+.env
+.env.*
+!.env.example
+settings.toml
+*.key
+*.pem
+
+# Runtime data & logs
+/logs/
+/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.jsonl
+*.log
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
