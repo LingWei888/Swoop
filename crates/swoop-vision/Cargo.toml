@@ -1,0 +1,16 @@
+[package]
+name = "swoop-vision"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+fast_image_resize.workspace = true
+jpeg-encoder.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
