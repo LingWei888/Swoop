@@ -1,0 +1,27 @@
+[package]
+name = "swoop-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+swoop-models.workspace = true
+swoop-platform.workspace = true
+swoop-policy.workspace = true
+swoop-storage.workspace = true
+swoop-telemetry.workspace = true
+swoop-tools.workspace = true
+swoop-vision.workspace = true
+swoop-voice.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
