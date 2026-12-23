@@ -1,0 +1,34 @@
+[package]
+name = "swoop-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+image.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+swoop-core.workspace = true
+swoop-models.workspace = true
+swoop-platform.workspace = true
+swoop-policy.workspace = true
+swoop-storage.workspace = true
+swoop-telemetry.workspace = true
+swoop-tools.workspace = true
+swoop-vision.workspace = true
+swoop-voice.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com.workspace = true
+windows.workspace = true
+windows62.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <title>Swoop</title>
+  <defs>
+    <linearGradient id="ec-f1" x1="14" y1="18" x2="54" y2="76" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2EF5C6"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="ec-f2" x1="22" y1="42" x2="56" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="ec-r1" x1="114" y1="16" x2="66" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EFFD5"/>
+      <stop offset="100%" stop-color="#06D6E8"/>
+    </linearGradient>
+    <linearGradient id="ec-r2" x1="108" y1="36" x2="60" y2="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#08B6F0"/>
+      <stop offset="100%" stop-color="#2563EB"/>
+    </linearGradient>
+    <linearGradient id="ec-r3" x1="94" y1="60" x2="58" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#172554"/>
+    </linearGradient>
+    <linearGradient id="ec-h1" x1="106" y1="84" x2="64" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2DD4BF"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+    <linearGradient id="ec-h2" x1="96" y1="94" x2="58" y2="114" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="ec-bd" x1="42" y1="74" x2="64" y2="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090F1E"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Left wing: 2 crisp origami facets -->
+  <path fill="url(#ec-f1)" d="M16.2 21.8C15.6 19.6 18 18.2 19.8 19.6L55.2 58.4L53.6 74.6L32.8 54.8L16.2 21.8Z"/>
+  <path fill="url(#ec-f2)" d="M16.2 21.8L32.8 54.8L53.6 74.6L51.4 82.8C36.6 71.8 22.8 50.4 16.2 21.8Z"/>
+
+  <!-- Hindwing: 2 faceted crystal planes -->
+  <path fill="url(#ec-h1)" d="M58.8 86.2L104.4 83.2C106.8 83.4 108 85.8 107.2 88.2L94.8 101.6L57.8 94.4L58.8 86.2Z"/>
+  <path fill="url(#ec-h2)" d="M57.8 94.4L94.8 101.6C88.6 108.6 80.2 112.6 71.2 112.4C61.6 112.2 56.4 104.8 57.8 94.4Z"/>
+
+  <!-- Forewing: 3 precision cut gem planes -->
+  <path fill="url(#ec-r1)" d="M57.6 77.6C62.2 52.8 82.4 28.4 112.4 16.2C114.8 15.2 117 17.4 116.4 19.8L108.4 42.6L78.6 58.2L57.6 77.6Z"/>
+  <path fill="url(#ec-r2)" d="M108.4 42.6L96.2 71.2L56.8 81.4L57.6 77.6L78.6 58.2L108.4 42.6Z"/>
+  <path fill="url(#ec-r3)" d="M96.2 71.2C86.6 80.6 71.6 85.4 56.8 81.4L79.4 68.8L96.2 71.2Z"/>
+
+  <!-- Crisp luminous facet ridge lines -->
+  <path stroke="#E6FFF8" stroke-opacity="0.72" stroke-width="1.2" d="M57.6 77.6L78.6 58.2L108.4 42.6"/>
+  <path stroke="#BAE6FD" stroke-opacity="0.45" stroke-width="1" d="M57.8 94.4L94.8 101.6"/>
+
+  <!-- Sharp geometric diamond-tapered body -->
+  <path fill="url(#ec-bd)" d="M43.6 76.2L50.8 77.2L62.6 97.6L58.2 100.4L44.2 85.2L43.6 76.2Z"/>
+  <path fill="#5EEAD4" fill-opacity="0.55" d="M43.6 76.2L50.8 77.2L55.6 87.2L47.2 82.4L43.6 76.2Z"/>
+</svg>
