@@ -1,0 +1,29 @@
+[package]
+name = "swoop-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "swoop"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+swoop-core.workspace = true
+swoop-models.workspace = true
+swoop-platform.workspace = true
+swoop-policy.workspace = true
+swoop-storage.workspace = true
+swoop-telemetry.workspace = true
+swoop-tools.workspace = true
+swoop-vision.workspace = true
+swoop-voice.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
