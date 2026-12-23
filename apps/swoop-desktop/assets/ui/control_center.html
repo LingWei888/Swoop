@@ -1,0 +1,3022 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Swoop Control Center</title>
+<style>
+  :root {
+    --canvas: #FFFFFF;
+    --sidebar: #F7F7F8;
+    --surface: #FFFFFF;
+    --surface-hover: #FAFAFA;
+    --surface-subtle: #F3F4F6;
+    --border: rgba(0, 0, 0, 0.08);
+    --border-strong: rgba(0, 0, 0, 0.14);
+    --text: #18181B;
+    --text-secondary: #52525B;
+    --muted: #71717A;
+    --nav-active-bg: rgba(0, 0, 0, 0.06);
+    --nav-active-text: #18181B;
+    --cta-bg: #18181B;
+    --cta-text: #FFFFFF;
+    --cta-hover: #27272A;
+    --switch-off: rgba(0, 0, 0, 0.16);
+    --switch-on: #2E7D5B;
+    --switch-knob-off: #FFFFFF;
+    --switch-knob-on: #FFFFFF;
+    --ok: #22C55E;
+    --warn: #F59E0B;
+    --danger: #EF4444;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
+    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
+    --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.10);
+    --backdrop: rgba(0, 0, 0, 0.22);
+    --code-bg: #F3F4F6;
+    --code-text: #3F3F46;
+  }
+
+  [data-theme="dark"] {
+    --canvas: #1A1A1A;
+    --sidebar: #141414;
+    --surface: #212121;
+    --surface-hover: #262626;
+    --surface-subtle: #181818;
+    --border: rgba(255, 255, 255, 0.07);
+    --border-strong: rgba(255, 255, 255, 0.13);
+    --text: #F4F4F5;
+    --text-secondary: #A1A1AA;
+    --muted: #71717A;
+    --nav-active-bg: rgba(255, 255, 255, 0.08);
+    --nav-active-text: #FFFFFF;
+    --cta-bg: #F4F4F5;
+    --cta-text: #141414;
+    --cta-hover: #FFFFFF;
+    --switch-off: rgba(255, 255, 255, 0.14);
+    --switch-on: #2E7D5B;
+    --switch-knob-off: #E4E4E7;
+    --switch-knob-on: #FFFFFF;
+    --ok: #22C55E;
+    --warn: #F59E0B;
+    --danger: #EF4444;
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.20);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
+    --shadow-drawer: -14px 0 40px rgba(0, 0, 0, 0.55);
+    --backdrop: rgba(0, 0, 0, 0.55);
+    --code-bg: #181818;
+    --code-text: #D4D4D8;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    background: var(--canvas);
+    color: var(--text);
+    font-family: 'Segoe UI Variable', 'Microsoft YaHei UI', 'Inter', system-ui, -apple-system, sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  .app {
+    display: grid;
+    grid-template-columns: 212px 1fr;
+    height: 100vh;
+    width: 100vw;
+    transition: grid-template-columns 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .app.sidebar-collapsed {
+    grid-template-columns: 56px 1fr;
+  }
+
+  /* 3-Section Sidebar */
+  .sidebar {
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    user-select: none;
+    overflow: hidden;
+  }
+
+  .brand-row {
+    height: 48px;
+    padding: 0 10px 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .app.sidebar-collapsed .brand-row {
+    padding: 0;
+    justify-content: center;
+  }
+
+  .brand-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .app.sidebar-collapsed .brand-name,
+  .app.sidebar-collapsed .collapse-btn {
+    display: none;
+  }
+  .app.sidebar-collapsed .butterfly-wrap {
+    width: 22px;
+    height: 22px;
+  }
+
+  .brand-name {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  /* Animated Crystal Origami Butterfly (sole colorful focal point) */
+  .butterfly-wrap {
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .butterfly-svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+    will-change: transform;
+  }
+  .wing { will-change: transform; }
+  .wing-left { transform-origin: 53px 76px; }
+  .wing-fore { transform-origin: 56.5px 80px; }
+  .wing-hind { transform-origin: 58px 89px; }
+
+  .butterfly-wrap:hover .butterfly-svg,
+  .butterfly-wrap.bursting .butterfly-svg {
+    animation: bf-hover-lift 0.72s cubic-bezier(0.42, 0.04, 0.52, 0.96) infinite;
+  }
+  .butterfly-wrap:hover .wing-left,
+  .butterfly-wrap.bursting .wing-left {
+    animation: bf-flap-left 0.72s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  }
+  .butterfly-wrap:hover .wing-fore,
+  .butterfly-wrap.bursting .wing-fore {
+    animation: bf-flap-fore 0.72s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  }
+  .butterfly-wrap:hover .wing-hind,
+  .butterfly-wrap.bursting .wing-hind {
+    animation: bf-flap-hind 0.72s cubic-bezier(0.45, 0.05, 0.55, 0.95) 0.055s infinite;
+  }
+  @keyframes bf-hover-lift {
+    0%, 100% { transform: translateY(0px) rotate(0deg); }
+    38% { transform: translateY(-2px) rotate(-1.5deg); }
+    72% { transform: translateY(-0.5px) rotate(0.5deg); }
+  }
+  @keyframes bf-flap-left {
+    0%, 100% { transform: rotate(0deg) scale(1, 1); }
+    34% { transform: rotate(20deg) scale(0.62, 0.92) skewY(-6deg); }
+    66% { transform: rotate(-6deg) scale(1.03, 1.01); }
+  }
+  @keyframes bf-flap-fore {
+    0%, 100% { transform: rotate(0deg) scale(1, 1); }
+    34% { transform: rotate(-18deg) scale(0.64, 0.88) skewY(8deg); }
+    66% { transform: rotate(5deg) scale(1.02, 1.01); }
+  }
+  @keyframes bf-flap-hind {
+    0%, 100% { transform: rotate(0deg) scale(1, 1); }
+    36% { transform: rotate(-14deg) scale(0.74, 0.88) skewY(6deg); }
+    68% { transform: rotate(4deg) scale(1.02, 1.01); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .butterfly-wrap:hover *, .butterfly-wrap.bursting * { animation: none !important; }
+  }
+
+  .collapse-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .collapse-btn:hover {
+    background: var(--nav-active-bg);
+    color: var(--text);
+  }
+  .app.sidebar-collapsed .collapse-btn svg {
+    transform: rotate(180deg);
+  }
+
+  .nav-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 10px 10px;
+    display: flex;
+    flex-direction: column;
+  }
+  .app.sidebar-collapsed .nav-scroll {
+    padding: 4px 8px 10px;
+  }
+  .nav-scroll::-webkit-scrollbar { width: 0; }
+
+  .nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .nav-divider {
+    height: 1px;
+    background: var(--border);
+    margin: 9px 4px;
+    flex-shrink: 0;
+  }
+
+  .nav-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    height: 32px;
+    padding: 0 9px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 13px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    text-align: left;
+    width: 100%;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .nav-item-main {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .nav-item svg {
+    width: 15px;
+    height: 15px;
+    flex-shrink: 0;
+    opacity: 0.78;
+    transition: opacity 0.14s ease;
+  }
+  .nav-item:hover {
+    background: var(--nav-active-bg);
+    color: var(--text);
+  }
+  .nav-item:hover svg { opacity: 0.95; }
+  .nav-item.active {
+    background: var(--nav-active-bg);
+    color: var(--nav-active-text);
+    font-weight: 580;
+  }
+  .nav-item.active svg { opacity: 1; }
+
+  .nav-label {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .nav-meta {
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .app.sidebar-collapsed .nav-item {
+    justify-content: center;
+    padding: 0;
+  }
+  .app.sidebar-collapsed .nav-label,
+  .app.sidebar-collapsed .nav-meta {
+    display: none;
+  }
+
+  /* Minimal single-row bottom footer */
+  .sidebar-footer {
+    border-top: 1px solid var(--border);
+    padding: 8px 10px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .app.sidebar-collapsed .sidebar-footer {
+    flex-direction: column;
+    padding: 8px;
+  }
+
+  .footer-btn {
+    flex: 1;
+    height: 30px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+    font-weight: 500;
+    font-family: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 0;
+    white-space: nowrap;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .footer-btn svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    opacity: 0.8;
+  }
+  .footer-btn:hover {
+    background: var(--nav-active-bg);
+    color: var(--text);
+  }
+  .footer-btn.active {
+    background: var(--nav-active-bg);
+    color: var(--nav-active-text);
+    font-weight: 580;
+  }
+  .footer-divider {
+    width: 1px;
+    height: 14px;
+    background: var(--border);
+    flex-shrink: 0;
+  }
+  .app.sidebar-collapsed .footer-btn {
+    width: 100%;
+    flex: none;
+    padding: 0;
+  }
+  .app.sidebar-collapsed .footer-btn span {
+    display: none;
+  }
+  .app.sidebar-collapsed .footer-divider {
+    display: none;
+  }
+
+  /* Main Workspace */
+  .main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    height: 100vh;
+    overflow: hidden;
+    background: var(--canvas);
+  }
+
+  .topbar {
+    height: 48px;
+    padding: 0 10px 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    background: var(--canvas);
+    gap: 12px;
+    user-select: none;
+  }
+
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .topbar-icon {
+    width: 16px;
+    height: 16px;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .topbar-icon svg { width: 15px; height: 15px; }
+  .topbar-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text);
+    white-space: nowrap;
+  }
+
+  .status-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 99px;
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    white-space: nowrap;
+  }
+
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .topbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+  .topbar-sep {
+    width: 1px;
+    height: 14px;
+    background: var(--border);
+    margin: 0 2px;
+    flex-shrink: 0;
+  }
+  .win-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+  .win-btn {
+    width: 30px;
+    height: 28px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+  .win-btn:hover {
+    background: var(--nav-active-bg);
+    color: var(--text);
+  }
+  .win-btn.close:hover {
+    background: #DC2626;
+    color: #FFFFFF;
+  }
+  .win-btn svg { width: 13px; height: 13px; }
+
+  .content {
+    flex: 1;
+    overflow-y: auto;
+    padding: 18px 22px 28px;
+  }
+  .content::-webkit-scrollbar { width: 7px; }
+  .content::-webkit-scrollbar-track { background: transparent; }
+  .content::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 99px; }
+
+  .page { display: none; animation: fadeIn 0.14s ease; }
+  .page.active { display: block; }
+  @keyframes fadeIn {
+    from { opacity: 0; transform: translateY(2px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Buttons */
+  .btn {
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    height: 30px;
+    padding: 0 11px;
+    background: var(--surface);
+    color: var(--text);
+    font-size: 12.5px;
+    font-weight: 520;
+    font-family: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+  }
+  .btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .btn:active { opacity: 0.85; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  .btn-primary {
+    border: none;
+    background: var(--cta-bg);
+    color: var(--cta-text);
+    font-weight: 580;
+  }
+  .btn-primary:hover {
+    background: var(--cta-hover);
+    border: none;
+  }
+
+  .btn-sm { height: 27px; padding: 0 10px; font-size: 12px; border-radius: 6px; }
+
+  .icon-ghost-btn {
+    width: 28px;
+    height: 28px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: background 0.14s ease, color 0.14s ease;
+  }
+  .icon-ghost-btn:hover {
+    background: var(--nav-active-bg);
+    color: var(--text);
+  }
+  .icon-ghost-btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .icon-ghost-btn svg { width: 14px; height: 14px; }
+
+  /* Dots & Pills (neutral chrome; color only in 6px status dots) */
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    flex-shrink: 0;
+    background: var(--muted);
+  }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.danger { background: var(--danger); }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-weight: 520;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  code.mono {
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 11.5px;
+    padding: 1.5px 6px;
+    border-radius: 5px;
+    background: var(--code-bg);
+    color: var(--code-text);
+  }
+
+  /* Segmented Control */
+  .segmented {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    gap: 2px;
+  }
+  .seg-btn {
+    border: none;
+    border-radius: 6px;
+    padding: 4px 11px;
+    font-size: 12px;
+    font-weight: 520;
+    font-family: inherit;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  }
+  .seg-btn svg { width: 13px; height: 13px; opacity: 0.78; }
+  .seg-btn.active svg { opacity: 1; }
+  .seg-btn:hover { color: var(--text-secondary); }
+  .seg-btn.active {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-sm);
+  }
+
+  /* Switch */
+  .switch {
+    position: relative;
+    width: 36px;
+    height: 20px;
+    border-radius: 99px;
+    border: none;
+    background: var(--switch-off);
+    cursor: pointer;
+    transition: background 0.16s ease;
+    flex-shrink: 0;
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 16px;
+    height: 16px;
+    border-radius: 99px;
+    background: var(--switch-knob-off);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+    transition: transform 0.16s ease, background 0.16s ease;
+  }
+  .switch.on {
+    background: var(--switch-on);
+  }
+  .switch.on::after {
+    transform: translateX(16px);
+    background: var(--switch-knob-on);
+  }
+
+  /* Section Headers & Cards */
+  .section-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+  }
+  .section-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .section-count {
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px 18px;
+  }
+  .card-title {
+    font-size: 13px;
+    font-weight: 600;
+    margin: 0 0 10px;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  /* Workbench Mode Toolbar */
+  .workbench-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    margin-bottom: 18px;
+    flex-wrap: wrap;
+  }
+  .workbench-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .workbench-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .link-chip {
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
+    border-radius: 7px;
+    height: 27px;
+    padding: 0 9px;
+    font-size: 11.5px;
+    font-family: inherit;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  }
+  .link-chip:hover {
+    border-color: var(--border-strong);
+    color: var(--text);
+  }
+
+  /* CC Switch-style Horizontal Provider Row Cards */
+  .provider-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .provider-row {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 15px;
+    min-height: 64px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    position: relative;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .provider-row:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+  }
+  .provider-row.is-active {
+    border-color: var(--border-strong);
+  }
+  .provider-row:has(.more-menu.open) {
+    z-index: 25;
+  }
+
+  .provider-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-width: 0;
+    flex: 1;
+  }
+  .proto-icon-box {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 12px;
+    font-weight: 650;
+  }
+  .provider-row.is-active .proto-icon-box {
+    color: var(--text);
+    border-color: var(--border-strong);
+  }
+
+  .provider-info { min-width: 0; flex: 1; }
+  .provider-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    margin-bottom: 2px;
+  }
+  .provider-name {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .provider-sub {
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .provider-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .provider-actions .switch {
+    margin-left: 6px;
+  }
+
+  /* Popover More Menu */
+  .more-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+  .more-menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    min-width: 140px;
+    padding: 4px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-md);
+    z-index: 30;
+    display: none;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .more-menu.open { display: flex; }
+  .more-item {
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    font-family: inherit;
+    padding: 6px 9px;
+    text-align: left;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .more-item:hover { background: var(--nav-active-bg); }
+  .more-item.danger { color: var(--danger); }
+
+  .spinner {
+    width: 12px;
+    height: 12px;
+    border-radius: 99px;
+    border: 1.8px solid currentColor;
+    border-top-color: transparent;
+    display: inline-block;
+    animation: spin 0.7s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Compact List Box (Recent tasks, Settings rows) */
+  .list-box {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+  .list-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .list-row:last-child { border-bottom: none; }
+
+  .setting-group {
+    margin-bottom: 20px;
+  }
+  .setting-group-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    margin: 0 0 8px 2px;
+  }
+  .setting-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 18px;
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .setting-row:last-child { border-bottom: none; }
+  .setting-label { font-weight: 560; font-size: 13px; color: var(--text); }
+  .setting-desc { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+  kbd {
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-strong);
+    color: var(--text);
+  }
+
+  /* Tables & Timelines */
+  .table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  tr:last-child td { border-bottom: none; }
+  th {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted);
+    background: var(--surface-subtle);
+  }
+  .num { font-variant-numeric: tabular-nums; }
+
+  .usage-bar {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 12px 16px;
+    border-radius: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    margin-bottom: 16px;
+    flex-wrap: wrap;
+  }
+  .usage-item { display: flex; align-items: baseline; gap: 8px; }
+  .usage-lbl { font-size: 12px; color: var(--muted); }
+  .usage-val {
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .timeline { display: flex; flex-direction: column; gap: 8px; }
+  .tl-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: 9px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .tl-time {
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Forms */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  .field { margin-bottom: 14px; }
+  .field label {
+    display: block;
+    font-size: 12px;
+    font-weight: 580;
+    color: var(--text-secondary);
+    margin-bottom: 5px;
+  }
+  .field .hint { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+
+  input[type="text"], input[type="password"], input[type="number"], select, textarea {
+    width: 100%;
+    border-radius: 7px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-subtle);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13px;
+    padding: 7px 10px;
+    outline: none;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  textarea {
+    min-height: 76px;
+    resize: vertical;
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  input:focus, select:focus, textarea:focus {
+    border-color: var(--text-secondary);
+    background: var(--surface);
+  }
+
+  .range-wrap { display: flex; align-items: center; gap: 10px; min-width: 190px; }
+  input[type="range"] { flex: 1; accent-color: var(--text); }
+
+  /* Skills */
+  .skill-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .skill-card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .skill-steps { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 12px; }
+  .skill-steps li { margin-bottom: 3px; }
+
+  .empty-state {
+    text-align: center;
+    padding: 34px 20px;
+    background: var(--surface);
+    border: 1px dashed var(--border-strong);
+    border-radius: 10px;
+    color: var(--muted);
+  }
+  .empty-state h3 { margin: 4px 0 6px; color: var(--text); font-size: 14px; font-weight: 600; }
+  .empty-state p { margin: 0 0 14px; font-size: 12.5px; max-width: 480px; margin-inline: auto; }
+
+  /* Slide-over Drawers */
+  .drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--backdrop);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+    z-index: 40;
+  }
+  .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+
+  .drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 460px;
+    max-width: 92vw;
+    background: var(--surface);
+    border-left: 1px solid var(--border);
+    box-shadow: var(--shadow-drawer);
+    transform: translateX(102%);
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head {
+    padding: 15px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .drawer-head h2 { margin: 0; font-size: 14.5px; font-weight: 600; }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 18px 20px; }
+  .drawer-foot {
+    padding: 12px 20px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+  .preset-chip {
+    border: 1px solid var(--border-strong);
+    background: var(--surface-subtle);
+    color: var(--text-secondary);
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 520;
+    font-family: inherit;
+    cursor: pointer;
+    transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+  }
+  .preset-chip:hover {
+    border-color: var(--text-secondary);
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+
+  .security-note {
+    padding: 9px 11px;
+    border-radius: 7px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 11.5px;
+    margin-top: 6px;
+  }
+
+  /* Toast */
+  .toast-stack {
+    position: fixed;
+    top: 56px;
+    right: 18px;
+    z-index: 80;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto;
+    min-width: 220px;
+    max-width: 390px;
+    padding: 9px 13px;
+    border-radius: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-md);
+    font-size: 12.5px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    animation: toastIn 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .toast .t-dot { width: 6px; height: 6px; border-radius: 99px; flex-shrink: 0; }
+  .toast.success .t-dot { background: var(--ok); }
+  .toast.warn .t-dot { background: var(--warn); }
+  .toast.error .t-dot { background: var(--danger); }
+  .toast.info .t-dot { background: var(--text-secondary); }
+  @keyframes toastIn {
+    from { opacity: 0; transform: translateY(-6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="appRoot">
+  <!-- 3-Section Collapsible Sidebar -->
+  <aside class="sidebar">
+    <div class="brand-row">
+      <div class="brand-left">
+        <span class="butterfly-wrap" id="brandButterfly" role="img" aria-label="Swoop">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" class="butterfly-svg" overflow="visible">
+            <defs>
+              <linearGradient id="sw-f1" x1="14" y1="18" x2="54" y2="76" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#2EF5C6"/><stop offset="100%" stop-color="#0EA5E9"/></linearGradient>
+              <linearGradient id="sw-f2" x1="22" y1="42" x2="56" y2="84" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#0284C7"/><stop offset="100%" stop-color="#1E3A8A"/></linearGradient>
+              <linearGradient id="sw-r1" x1="114" y1="16" x2="66" y2="58" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#5EFFD5"/><stop offset="100%" stop-color="#06D6E8"/></linearGradient>
+              <linearGradient id="sw-r2" x1="108" y1="36" x2="60" y2="82" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#08B6F0"/><stop offset="100%" stop-color="#2563EB"/></linearGradient>
+              <linearGradient id="sw-r3" x1="94" y1="60" x2="58" y2="84" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#1D4ED8"/><stop offset="100%" stop-color="#172554"/></linearGradient>
+              <linearGradient id="sw-h1" x1="106" y1="84" x2="64" y2="104" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#2DD4BF"/><stop offset="100%" stop-color="#0EA5E9"/></linearGradient>
+              <linearGradient id="sw-h2" x1="96" y1="94" x2="58" y2="114" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#0284C7"/><stop offset="100%" stop-color="#1E3A8A"/></linearGradient>
+              <linearGradient id="sw-bd" x1="42" y1="74" x2="64" y2="102" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#090F1E"/><stop offset="100%" stop-color="#1E3A8A"/></linearGradient>
+            </defs>
+            <g class="wing wing-left">
+              <path fill="url(#sw-f1)" d="M16.2 21.8C15.6 19.6 18 18.2 19.8 19.6L55.2 58.4L53.6 74.6L32.8 54.8L16.2 21.8Z"/>
+              <path fill="url(#sw-f2)" d="M16.2 21.8L32.8 54.8L53.6 74.6L51.4 82.8C36.6 71.8 22.8 50.4 16.2 21.8Z"/>
+            </g>
+            <g class="wing wing-hind">
+              <path fill="url(#sw-h1)" d="M58.8 86.2L104.4 83.2C106.8 83.4 108 85.8 107.2 88.2L94.8 101.6L57.8 94.4L58.8 86.2Z"/>
+              <path fill="url(#sw-h2)" d="M57.8 94.4L94.8 101.6C88.6 108.6 80.2 112.6 71.2 112.4C61.6 112.2 56.4 104.8 57.8 94.4Z"/>
+              <path class="wing-ridge" stroke="#BAE6FD" stroke-opacity="0.45" stroke-width="1" d="M57.8 94.4L94.8 101.6"/>
+            </g>
+            <g class="wing wing-fore">
+              <path fill="url(#sw-r1)" d="M57.6 77.6C62.2 52.8 82.4 28.4 112.4 16.2C114.8 15.2 117 17.4 116.4 19.8L108.4 42.6L78.6 58.2L57.6 77.6Z"/>
+              <path fill="url(#sw-r2)" d="M108.4 42.6L96.2 71.2L56.8 81.4L57.6 77.6L78.6 58.2L108.4 42.6Z"/>
+              <path fill="url(#sw-r3)" d="M96.2 71.2C86.6 80.6 71.6 85.4 56.8 81.4L79.4 68.8L96.2 71.2Z"/>
+              <path class="wing-ridge" stroke="#E6FFF8" stroke-opacity="0.72" stroke-width="1.2" d="M57.6 77.6L78.6 58.2L108.4 42.6"/>
+            </g>
+            <g class="butterfly-body">
+              <path fill="url(#sw-bd)" d="M43.6 76.2L50.8 77.2L62.6 97.6L58.2 100.4L44.2 85.2L43.6 76.2Z"/>
+              <path fill="#5EEAD4" fill-opacity="0.55" d="M43.6 76.2L50.8 77.2L55.6 87.2L47.2 82.4L43.6 76.2Z"/>
+            </g>
+          </svg>
+        </span>
+        <span class="brand-name">Swoop</span>
+      </div>
+      <button class="collapse-btn" id="btnToggleSidebar" type="button" title="Collapse">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="11 17 6 12 11 7"/><polyline points="18 17 13 12 18 7"/></svg>
+      </button>
+    </div>
+
+    <div class="nav-scroll" id="navMenu">
+      <!-- Upper Section: Core Workspace & Channels -->
+      <div class="nav-group">
+        <button class="nav-item active" data-page="overview" type="button">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+            <span class="nav-label" data-i18n="navWorkbench">工作台</span>
+          </span>
+        </button>
+        <button class="nav-item" data-page="providers" type="button">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span class="nav-label" data-i18n="navProviders">模型供应商</span>
+          </span>
+        </button>
+        <button class="nav-item" data-page="voice" type="button">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+            <span class="nav-label" data-i18n="navVoice">语音识别</span>
+          </span>
+        </button>
+      </div>
+
+      <div class="nav-divider"></div>
+
+      <!-- Middle Section: Capabilities & Records -->
+      <div class="nav-group">
+        <button class="nav-item" data-page="skills" type="button">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span class="nav-label" data-i18n="navSkills">Skills</span>
+          </span>
+        </button>
+        <button class="nav-item" data-page="policy" type="button">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <span class="nav-label" data-i18n="navPolicy">安全策略</span>
+          </span>
+        </button>
+        <button class="nav-item" data-page="sessions" type="button">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+            <span class="nav-label" data-i18n="navSessions">会话记录</span>
+          </span>
+        </button>
+        <button class="nav-item" data-page="audit" type="button">
+          <span class="nav-item-main">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <span class="nav-label" data-i18n="navAudit">用量与审计</span>
+          </span>
+          <span class="nav-meta" id="navTodayCost">$0.00</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Bottom Fixed Single-Row Footer -->
+    <div class="sidebar-footer">
+      <button class="footer-btn" id="btnSidebarCmd" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+        <span data-i18n="footerCmd">快捷指令</span>
+      </button>
+      <div class="footer-divider"></div>
+      <button class="footer-btn" id="btnSidebarSettings" data-page="settings" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+        <span data-i18n="navSettings">设置</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Main Workspace -->
+  <main class="main">
+    <header class="topbar" id="winTopbar">
+      <div class="topbar-left">
+        <span class="topbar-icon" id="topbarIcon"></span>
+        <h1 class="topbar-title" id="pageTitle">工作台</h1>
+        <span class="status-chip" id="topbarStatus" style="display:none;">
+          <span class="dot" id="topbarStatusDot"></span>
+          <span id="topbarStatusText"></span>
+        </span>
+      </div>
+      <div class="topbar-right">
+        <div class="topbar-actions" id="topbarActions"></div>
+        <div class="topbar-sep"></div>
+        <div class="win-controls">
+          <button class="win-btn" id="btnWinMin" type="button" title="Minimize">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button class="win-btn" id="btnWinMax" type="button" title="Maximize">
+            <svg id="winMaxIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
+          </button>
+          <button class="win-btn close" id="btnWinClose" type="button" title="Hide to Tray">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="content" id="scrollArea">
+      <!-- 1. Workbench -->
+      <section class="page active" id="page-overview">
+        <div class="workbench-strip">
+          <div class="workbench-left">
+            <span class="section-title" data-i18n="runModeLabel">运行模式</span>
+            <div class="segmented" id="wbModeSegment">
+              <button class="seg-btn" data-wb-mode="live" type="button" data-i18n="modeSegLive">实时执行</button>
+              <button class="seg-btn" data-wb-mode="dry" type="button" data-i18n="modeSegDry">预览模式</button>
+            </div>
+          </div>
+          <div class="workbench-right">
+            <button class="link-chip" id="wbVoiceLink" type="button">
+              <span class="dot ok" id="wbVoiceDot"></span>
+              <span id="wbVoiceText"></span>
+            </button>
+            <button class="btn btn-sm" id="btnWbProbeActive" type="button" data-i18n="probeNow">探测当前通道</button>
+          </div>
+        </div>
+
+        <div class="section-bar">
+          <div class="section-title">
+            <span data-i18n="wbProvidersTitle">模型通道</span>
+            <span class="section-count" id="wbProviderCount">0</span>
+          </div>
+          <button class="btn btn-sm" id="btnWbAddProvider" type="button">+ <span data-i18n="addProvider">添加供应商</span></button>
+        </div>
+        <div class="provider-list" id="wbProviderList" style="margin-bottom:22px;"></div>
+
+        <div class="section-bar">
+          <div class="section-title">
+            <span data-i18n="recentTasks">最近任务</span>
+          </div>
+          <button class="btn btn-sm" id="btnAllSessions" type="button" data-i18n="viewAll">查看全部</button>
+        </div>
+        <div class="list-box" id="ovRecentList"></div>
+      </section>
+
+      <!-- 2. Model Providers -->
+      <section class="page" id="page-providers">
+        <div class="section-bar">
+          <div class="segmented" id="providerFilterSegment">
+            <button class="seg-btn active" data-filter="all" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M3 12h18"/></svg>
+              <span data-i18n="filterAll">全部供应商</span>
+            </button>
+            <button class="seg-btn" data-filter="ready" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+              <span data-i18n="filterReady">已就绪</span>
+            </button>
+            <button class="seg-btn" data-filter="local" type="button">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
+              <span data-i18n="filterLocal">本地模型</span>
+            </button>
+          </div>
+          <span class="section-count" id="providerFilterCount"></span>
+        </div>
+        <div class="provider-list" id="providerList"></div>
+      </section>
+
+      <!-- 3. Voice Recognition -->
+      <section class="page" id="page-voice">
+        <div class="card" style="margin-bottom:16px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                <span style="font-size:14px;font-weight:600;" id="voiceActiveHeadline">—</span>
+                <span class="pill" id="voiceStatusPill"></span>
+              </div>
+              <div style="font-size:12px;color:var(--muted);" id="voiceActiveDesc"></div>
+            </div>
+            <div class="segmented" id="voiceEngineSegment">
+              <button class="seg-btn" data-voice-engine="system" type="button" data-i18n="voiceEngSystem">默认语音识别</button>
+              <button class="seg-btn" data-voice-engine="model" type="button" data-i18n="voiceEngModel">接入语音模型</button>
+              <button class="seg-btn" data-voice-engine="disabled" type="button" data-i18n="voiceEngOff">关闭</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-group-title" data-i18n="voiceCaptureTitle">麦克风与拾音方式</div>
+          <div class="list-box">
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="micSelectLabel">输入麦克风</div>
+                <div class="setting-desc" id="micTestFeedback" data-i18n="micSelectDesc">默认跟随 Windows 系统录音设备</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <select id="voiceMicSelect" style="width:230px;"></select>
+                <button class="btn btn-sm" id="btnTestMic" type="button" data-i18n="testMic">测试麦克风</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="voiceModeLabel">触发方式</div>
+                <div class="setting-desc" data-i18n="voiceModeDesc">按住说话更省流量，持续监听支持免手势开口即说</div>
+              </div>
+              <div class="segmented" id="voiceModeSegment">
+                <button class="seg-btn" data-voice-mode="push_to_talk" type="button" data-i18n="voiceModePtt">按住说话</button>
+                <button class="seg-btn" data-voice-mode="continuous_vad" type="button" data-i18n="voiceModeVad">持续监听 (VAD)</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="voiceLangLabel">识别语种偏好</div>
+                <div class="setting-desc" data-i18n="voiceLangDesc">用于提示默认语音识别或外部语音模型提升准确率</div>
+              </div>
+              <select id="voiceLangSelect" style="width:190px;">
+                <option value="auto" data-i18n="langAuto">跟随系统（自动）</option>
+                <option value="zh">中文 (zh)</option>
+                <option value="en">English (en)</option>
+                <option value="ja">日本語 (ja)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-bar" style="margin-top:18px;">
+          <div class="section-title" data-i18n="voiceModelsHeading">可选语音模型（不配置也能直接使用默认语音识别）</div>
+          <button class="btn btn-sm" id="btnAddVoiceModelInline" type="button">+ <span data-i18n="addVoiceModel">接入语音模型</span></button>
+        </div>
+        <div id="voiceProviderList" class="provider-list"></div>
+      </section>
+
+      <!-- 4. Skills -->
+      <section class="page" id="page-skills">
+        <div id="skillsContainer"></div>
+      </section>
+
+      <!-- 5. Safety Policy -->
+      <section class="page" id="page-policy">
+        <div class="card">
+          <div class="card-title">
+            <span data-i18n="policyCardTitle">本地确定性安全护栏</span>
+            <span class="pill"><span class="dot ok"></span><span data-i18n="policyEnforced">实时生效</span></span>
+          </div>
+          <div class="field">
+            <label for="polDenied" data-i18n="polDeniedLabel">受保护 / 禁止访问进程（每行或逗号分隔）</label>
+            <textarea id="polDenied"></textarea>
+            <div class="hint" data-i18n="polDeniedHint">密码管理器或财务软件等敏感窗口将被自动跳过与脱敏</div>
+          </div>
+          <div class="field">
+            <label for="polKeywords" data-i18n="polKeywordsLabel">高危窗口确认触发词（标题匹配需人工确认）</label>
+            <textarea id="polKeywords"></textarea>
+          </div>
+          <div class="field">
+            <label for="polTools" data-i18n="polToolsLabel">高危命令 / 工具拦截词</label>
+            <textarea id="polTools"></textarea>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="polMaxSteps" data-i18n="polMaxStepsLabel">单任务最大步数上限</label>
+              <input id="polMaxSteps" type="number" min="1" max="500" />
+            </div>
+            <div class="field">
+              <label for="polMaxCost" data-i18n="polMaxCostLabel">单次会话费用上限（USD）</label>
+              <input id="polMaxCost" type="number" min="0" step="0.1" />
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:8px;">
+            <button class="btn btn-primary" id="btnSavePolicy" type="button" data-i18n="savePolicy">保存安全策略</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. Sessions -->
+      <section class="page" id="page-sessions">
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th data-i18n="colTime">时间</th>
+                <th data-i18n="colInstruction">指令</th>
+                <th data-i18n="colState">状态</th>
+                <th data-i18n="colSteps">步数</th>
+                <th data-i18n="colCost">估算费用</th>
+              </tr>
+            </thead>
+            <tbody id="sessionsBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- 7. Usage & Audit -->
+      <section class="page" id="page-audit">
+        <div class="usage-bar">
+          <div class="usage-item">
+            <span class="usage-lbl" data-i18n="usageTodayLbl">今日估算用量</span>
+            <span class="usage-val" id="usageTodayVal">$0.0000</span>
+          </div>
+          <div class="usage-item">
+            <span class="usage-lbl" data-i18n="usageTotalLbl">近期累计</span>
+            <span class="usage-val" id="usageTotalVal">$0.0000</span>
+          </div>
+          <div class="usage-item">
+            <span class="usage-lbl" data-i18n="usageSessionsLbl">会话数</span>
+            <span class="usage-val" id="usageSessionsVal">0</span>
+          </div>
+          <div class="usage-item">
+            <span class="usage-lbl" data-i18n="usageAuditLbl">审计事件</span>
+            <span class="usage-val" id="usageAuditVal">0</span>
+          </div>
+        </div>
+        <div class="section-bar">
+          <div class="section-title" data-i18n="auditHeading">审计事件时间线</div>
+        </div>
+        <div class="timeline" id="auditList"></div>
+      </section>
+
+      <!-- 8. Settings -->
+      <section class="page" id="page-settings">
+        <div class="setting-group">
+          <div class="setting-group-title" data-i18n="appearanceTitle">通用与外观</div>
+          <div class="list-box">
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="langLabel">界面语言</div>
+                <div class="setting-desc" data-i18n="langDesc">立即同步至控制中心、快捷指令框、托盘与右键菜单</div>
+              </div>
+              <select id="setLang" style="width:190px;">
+                <option value="auto" data-i18n="langAuto">跟随系统（Auto）</option>
+                <option value="zh-CN">简体中文</option>
+                <option value="zh-TW">繁體中文</option>
+                <option value="en-US">English (US)</option>
+                <option value="ja-JP">日本語</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="themeLabel">外观主题</div>
+                <div class="setting-desc" data-i18n="themeDesc">中性深色、浅色或跟随 Windows 系统设置</div>
+              </div>
+              <div class="segmented" id="themeSegment">
+                <button class="seg-btn" data-theme-pref="dark" type="button" data-i18n="themeDark">深色</button>
+                <button class="seg-btn" data-theme-pref="light" type="button" data-i18n="themeLight">浅色</button>
+                <button class="seg-btn" data-theme-pref="system" type="button" data-i18n="themeSystem">跟随系统</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-group-title" data-i18n="quickControlGroupTitle">快捷操控与硬件急停</div>
+          <div class="list-box">
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="killSwitchTitle">硬件急停（Hardware Kill Switch）</div>
+                <div class="setting-desc" data-i18n="killSwitchDesc">在任何任务执行期间，连按两次 Esc 键立即中断所有键鼠操作并释放控制权</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                <span class="pill"><span class="dot ok"></span><span data-i18n="killSwitchActive">始终就绪</span></span>
+                <span><kbd>Esc</kbd> × 2</span>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="dryRunLabel">默认预览模式（Dry-Run）</div>
+                <div class="setting-desc" data-i18n="dryRunDesc">仅模拟推理与标注，不触发真实键鼠输入</div>
+              </div>
+              <button class="switch" id="setDryRun" type="button" aria-label="Dry Run"></button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="jpegLabel">视觉截图压缩画质</div>
+                <div class="setting-desc" data-i18n="jpegDesc">平衡文字识别清晰度与传输延迟（推荐 82）</div>
+              </div>
+              <div class="range-wrap">
+                <input id="setJpeg" type="range" min="50" max="95" step="1" />
+                <code class="mono num" id="setJpegVal">82</code>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="floatingBallLabel">桌面悬浮球</div>
+                <div class="setting-desc" data-i18n="floatingBallDesc">置顶显示并自动排除截屏捕获（WDA_EXCLUDEFROMCAPTURE），可随时复位至主屏顶部</div>
+              </div>
+              <button class="btn btn-sm" id="btnResetBall" type="button" data-i18n="resetBallBtn">重置悬浮球位置</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <div class="setting-group-title" data-i18n="aboutGroupTitle">关于 Swoop</div>
+          <div class="list-box">
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="aboutVersionLabel">当前版本</div>
+                <div class="setting-desc" data-i18n="aboutVersionDesc">Windows 原生桌面智能操作助手</div>
+              </div>
+              <code class="mono" id="versionTag">v0.1.0</code>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="dataDirLabel">配置与数据目录</div>
+                <div class="setting-desc"><code class="mono" id="dataDirText"></code></div>
+              </div>
+              <button class="btn btn-sm" id="btnOpenDataDir" type="button" data-i18n="openFolder">打开目录</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="logDirLabel">运行日志与审计目录</div>
+                <div class="setting-desc"><code class="mono" id="logDirText"></code></div>
+              </div>
+              <button class="btn btn-sm" id="btnOpenLogDir" type="button" data-i18n="openFolder">打开目录</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- Shared Drawer Backdrop -->
+<div class="drawer-backdrop" id="drawerBackdrop"></div>
+
+<!-- Slide-over Drawer 1: Add / Edit Model Provider -->
+<aside class="drawer" id="providerDrawer" aria-hidden="true">
+  <div class="drawer-head">
+    <h2 id="drawerTitle">添加模型供应商</h2>
+    <button class="icon-ghost-btn" id="btnCloseDrawer" type="button">✕</button>
+  </div>
+  <div class="drawer-body">
+    <div class="field">
+      <label data-i18n="quickPresets">一键预设模板</label>
+      <div class="presets">
+        <button class="preset-chip" data-preset="openai" type="button">OpenAI</button>
+        <button class="preset-chip" data-preset="anthropic" type="button">Anthropic</button>
+        <button class="preset-chip" data-preset="deepseek" type="button">DeepSeek</button>
+        <button class="preset-chip" data-preset="ollama" type="button">Ollama</button>
+        <button class="preset-chip" data-preset="custom" type="button" data-i18n="presetCustom">自定义兼容</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="fName" data-i18n="fName">配置名称</label>
+      <input id="fName" type="text" placeholder="openai / deepseek / my-relay" />
+    </div>
+    <div class="field">
+      <label for="fProto" data-i18n="fProto">接口协议</label>
+      <select id="fProto">
+        <option value="openai_chat">openai_chat (Chat Completions)</option>
+        <option value="openai_responses">openai_responses (Responses API)</option>
+        <option value="anthropic">anthropic (Messages API)</option>
+        <option value="deepseek">deepseek (OpenAI Compatible)</option>
+        <option value="ollama">ollama (Local Offline)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="fUrl" data-i18n="fUrl">API 地址（Base URL）</label>
+      <input id="fUrl" type="text" placeholder="https://api.openai.com/v1" />
+    </div>
+    <div class="field">
+      <label for="fModel" data-i18n="fModel">模型 ID</label>
+      <input id="fModel" type="text" placeholder="gpt-4.1" />
+    </div>
+    <div class="field">
+      <label for="fKeyName" data-i18n="fKeyName">凭据库键名 / 环境变量名</label>
+      <input id="fKeyName" type="text" placeholder="OPENAI_API_KEY" />
+    </div>
+    <div class="field">
+      <label for="fApiKey" data-i18n="fApiKey">API 密钥（留空则保留现有密钥）</label>
+      <input id="fApiKey" type="password" placeholder="sk-..." autocomplete="new-password" />
+      <div class="security-note" data-i18n="dpapiNote">
+        密钥通过 Windows DPAPI 绑定当前用户加密保存，绝不会以明文写入 config.toml 或日志文件。
+      </div>
+    </div>
+  </div>
+  <div class="drawer-foot">
+    <button class="btn" id="btnCancelDrawer" type="button" data-i18n="cancel">取消</button>
+    <button class="btn btn-primary" id="btnSubmitProvider" type="button" data-i18n="save">保存供应商</button>
+  </div>
+</aside>
+
+<!-- Slide-over Drawer 2: Add / Edit Optional Voice Model -->
+<aside class="drawer" id="voiceDrawer" aria-hidden="true">
+  <div class="drawer-head">
+    <h2 id="voiceDrawerTitle">接入语音模型</h2>
+    <button class="icon-ghost-btn" id="btnCloseVoiceDrawer" type="button">✕</button>
+  </div>
+  <div class="drawer-body">
+    <div class="field">
+      <label data-i18n="voicePresets">一键语音模型预设</label>
+      <div class="presets">
+        <button class="preset-chip" data-voice-preset="openai_whisper" type="button">OpenAI Whisper</button>
+        <button class="preset-chip" data-voice-preset="groq" type="button">Groq Whisper</button>
+        <button class="preset-chip" data-voice-preset="siliconflow" type="button">SiliconFlow SenseVoice</button>
+        <button class="preset-chip" data-voice-preset="dashscope" type="button">DashScope Qwen-ASR</button>
+        <button class="preset-chip" data-voice-preset="deepseek_asr" type="button">DeepSeek ASR</button>
+        <button class="preset-chip" data-voice-preset="local_whisper" type="button">Local Whisper</button>
+        <button class="preset-chip" data-voice-preset="custom" type="button" data-i18n="presetCustom">自定义兼容</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="vName" data-i18n="fName">配置名称</label>
+      <input id="vName" type="text" placeholder="openai-whisper / groq / sensevoice" />
+    </div>
+    <div class="field">
+      <label for="vProto" data-i18n="voiceProtoLabel">语音接口协议</label>
+      <select id="vProto">
+        <option value="auto" data-i18n="voiceProtoAuto">自动探测（推荐：自动兼容 Form / Chat Audio / ASR）</option>
+        <option value="form">form (/audio/transcriptions — OpenAI / Groq / SiliconFlow / Whisper)</option>
+        <option value="chat_audio">chat_audio (/chat/completions input_audio — Qwen-ASR / 多模态)</option>
+        <option value="deepseek_asr">deepseek_asr (/v1/tools/asr — DeepSeek ASR)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="vUrl" data-i18n="fUrl">API 地址（Base URL）</label>
+      <input id="vUrl" type="text" placeholder="https://api.openai.com/v1" />
+    </div>
+    <div class="field">
+      <label for="vModel" data-i18n="fModel">模型 ID</label>
+      <input id="vModel" type="text" placeholder="gpt-4o-mini-transcribe / whisper-large-v3-turbo" />
+    </div>
+    <div class="field">
+      <label for="vKeyName" data-i18n="voiceKeyNameLabel">凭据库键名（本地服务可留空）</label>
+      <input id="vKeyName" type="text" placeholder="OPENAI_API_KEY / GROQ_API_KEY" />
+    </div>
+    <div class="field">
+      <label for="vApiKey" data-i18n="fApiKey">API 密钥（留空则保留现有密钥）</label>
+      <input id="vApiKey" type="password" placeholder="sk-... / gsk_..." autocomplete="new-password" />
+      <div class="security-note" data-i18n="voiceDpapiNote">
+        语音模型为完全可选项。保存后可点击「探测」自动识别接口协议并测算延迟；不配置或删除后会自动回退到系统默认语音识别。
+      </div>
+    </div>
+  </div>
+  <div class="drawer-foot">
+    <button class="btn" id="btnCancelVoiceDrawer" type="button" data-i18n="cancel">取消</button>
+    <button class="btn btn-primary" id="btnSubmitVoiceProvider" type="button" data-i18n="saveVoiceModel">保存语音模型</button>
+  </div>
+</aside>
+
+<div class="toast-stack" id="toastStack"></div>
+
+<script>
+const I18N = {
+  'zh-CN': {
+    navWorkbench: '工作台', navProviders: '模型供应商', navVoice: '语音识别',
+    navSkills: 'Skills', navPolicy: '安全策略', navSessions: '会话记录', navAudit: '用量与审计',
+    navSettings: '设置', footerCmd: '快捷指令',
+    todaySpendPrefix: '今日 ',
+    runModeLabel: '运行模式',
+    modeSegDry: '预览模式', modeSegTeach: '教学模式', modeSegLive: '实时执行',
+    wbProvidersTitle: '模型通道',
+    filterAll: '全部供应商', filterReady: '已就绪', filterLocal: '本地模型',
+    filterEmpty: '当前筛选条件下没有匹配的模型供应商。',
+    probeNow: '探测当前通道', openCmd: '打开快捷指令',
+    addProvider: '添加供应商', addVoiceModel: '接入语音模型', refresh: '刷新', openSkillsDir: '打开 Skills 目录',
+    recentTasks: '最近任务', viewAll: '查看全部',
+    keyReady: '已就绪', keyLocal: '本地免密', keyMissing: '未配置密钥',
+    activeBadge: '当前激活', activate: '设为激活', probe: '探测', probing: '探测中…',
+    edit: '编辑', del: '删除', more: '更多', visionTag: '视觉', toolsTag: '工具',
+    drawerAddTitle: '添加模型供应商', drawerEditTitle: '编辑模型供应商',
+    quickPresets: '一键预设模板', presetCustom: '自定义兼容',
+    fName: '配置名称', fProto: '接口协议', fUrl: 'API 地址（Base URL）',
+    fModel: '模型 ID', fKeyName: '凭据库键名 / 环境变量名',
+    fApiKey: 'API 密钥（留空则保留现有密钥）',
+    dpapiNote: '密钥通过 Windows DPAPI 绑定当前用户加密保存，绝不会以明文写入 config.toml 或日志文件。',
+    cancel: '取消', save: '保存供应商',
+    voiceEngSystem: '默认语音识别', voiceEngModel: '接入语音模型', voiceEngOff: '关闭',
+    voiceSysTitle: '系统默认语音识别（免配置）',
+    voiceSysDesc: '零 API 费用、开箱即用；如需更高识别精度或方言/实时转写，可随时在下方接入外部或本地语音模型。',
+    voiceModelActiveDesc: '当前由自定义语音模型负责转写，支持多协议自动适配（Form / Chat Audio / DeepSeek ASR）。',
+    voiceOffTitle: '语音识别已关闭', voiceOffDesc: '当前仅使用快捷指令框文本输入，可随时切回默认语音识别或接入语音模型。',
+    voiceBadgeSys: '语音 · 系统默认', voiceBadgeOff: '语音 · 已关闭', voiceBadgeModel: '语音 · ',
+    voiceReady: '已就绪', voiceDisabled: '已停用',
+    voiceCaptureTitle: '麦克风与拾音方式', testMic: '测试麦克风', testingMic: '采样中…',
+    micDefault: '跟随 Windows 系统默认麦克风',
+    micSelectLabel: '输入麦克风', micSelectDesc: '默认跟随 Windows 系统录音设备',
+    voiceModeLabel: '触发方式', voiceModeDesc: '按住说话更省流量，持续监听支持免手势开口即说',
+    voiceModePtt: '按住说话', voiceModeVad: '持续监听 (VAD)',
+    voiceLangLabel: '识别语种偏好', voiceLangDesc: '用于提示默认语音识别或外部语音模型提升准确率',
+    voiceModelsHeading: '可选语音模型（不配置也能直接使用默认语音识别）',
+    voiceEmptyTitle: '当前未接入外部语音模型',
+    voiceEmptyDesc: '默认已启用系统内置语音识别，无需填写任何密钥即可直接语音输入。你也可以按需接入 OpenAI Whisper、Groq、硅基流动 SenseVoice、阿里百炼 Qwen-ASR、DeepSeek ASR 或本地 Whisper 服务。',
+    voiceDrawerAddTitle: '接入语音模型', voiceDrawerEditTitle: '编辑语音模型',
+    voicePresets: '一键语音模型预设', voiceProtoLabel: '语音接口协议',
+    voiceProtoAuto: '自动探测（推荐：自动兼容 Form / Chat Audio / ASR）',
+    voiceKeyNameLabel: '凭据库键名（本地服务可留空）',
+    voiceDpapiNote: '语音模型为完全可选项。保存后可点击「探测」自动识别接口协议并测算延迟；不配置或删除后会自动回退到系统默认语音识别。',
+    saveVoiceModel: '保存语音模型', useVoiceModel: '设为激活',
+    emptySkillsTitle: '尚未添加自定义技能', emptySkillsDesc: '你可以在本地 skills 目录放置 .toml 技能模板以复用常见操作流程。',
+    emptySessions: '暂无历史会话记录。点击桌面悬浮球即可开始第一条指令。',
+    emptyAudit: '暂无近期审计事件。',
+    skillConfirm: '提交前人工确认',
+    policyCardTitle: '本地确定性安全护栏', policyEnforced: '实时生效',
+    polDeniedLabel: '受保护 / 禁止访问进程（每行或逗号分隔）',
+    polDeniedHint: '密码管理器或财务软件等敏感窗口将被自动跳过与脱敏',
+    polKeywordsLabel: '高危窗口确认触发词（标题匹配需人工确认）',
+    polToolsLabel: '高危命令 / 工具拦截词',
+    polMaxStepsLabel: '单任务最大步数上限', polMaxCostLabel: '单次会话费用上限（USD）',
+    savePolicy: '保存安全策略',
+    colTime: '时间', colInstruction: '指令', colState: '状态', colSteps: '步数', colCost: '估算费用',
+    usageTodayLbl: '今日估算用量', usageTotalLbl: '近期累计', usageSessionsLbl: '会话数', usageAuditLbl: '审计事件',
+    auditHeading: '审计事件时间线',
+    appearanceTitle: '通用与外观', langLabel: '界面语言',
+    langDesc: '立即同步至控制中心、快捷指令框、托盘与右键菜单',
+    langAuto: '跟随系统 (Auto)',
+    themeLabel: '外观主题', themeDesc: '中性深色、浅色或跟随 Windows 系统设置',
+    themeDark: '深色', themeLight: '浅色', themeSystem: '跟随系统',
+    quickControlGroupTitle: '快捷操控与硬件急停',
+    killSwitchTitle: '硬件急停（Hardware Kill Switch）',
+    killSwitchDesc: '在任何任务执行期间，连按两次 Esc 键立即中断所有键鼠操作并释放控制权',
+    killSwitchActive: '始终就绪',
+    dryRunLabel: '默认预览模式（Dry-Run）', dryRunDesc: '仅模拟推理与标注，不触发真实键鼠输入',
+    teachLabel: '默认教学模式（Teach Mode）', teachDesc: '仅在屏幕上绘制柔和标注引导，由你亲自点击',
+    jpegLabel: '视觉截图压缩画质', jpegDesc: '平衡文字识别清晰度与传输延迟（推荐 82）',
+    floatingBallLabel: '桌面悬浮球',
+    floatingBallDesc: '置顶显示并自动排除截屏捕获（WDA_EXCLUDEFROMCAPTURE），可随时复位至主屏顶部',
+    resetBallBtn: '重置悬浮球位置',
+    aboutGroupTitle: '关于 Swoop',
+    aboutVersionLabel: '当前版本', aboutVersionDesc: 'Windows 原生桌面智能操作助手',
+    dataDirLabel: '配置与数据目录', logDirLabel: '运行日志与审计目录',
+    openFolder: '打开目录',
+    collapseTip: '收起侧边栏', expandTip: '展开侧边栏'
+  },
+  'en-US': {
+    navWorkbench: 'Workbench', navProviders: 'Providers', navVoice: 'Voice',
+    navSkills: 'Skills', navPolicy: 'Policy', navSessions: 'Sessions', navAudit: 'Usage & Audit',
+    navSettings: 'Settings', footerCmd: 'Command',
+    todaySpendPrefix: 'Today ',
+    runModeLabel: 'Run Mode',
+    modeSegDry: 'Dry-Run', modeSegTeach: 'Teach', modeSegLive: 'Live',
+    wbProvidersTitle: 'Model Channels',
+    filterAll: 'All', filterReady: 'Ready', filterLocal: 'Local',
+    filterEmpty: 'No providers match the selected filter.',
+    probeNow: 'Probe Active', openCmd: 'Command Palette',
+    addProvider: 'Add Provider', addVoiceModel: 'Add Voice Model', refresh: 'Refresh', openSkillsDir: 'Open Skills Folder',
+    recentTasks: 'Recent Tasks', viewAll: 'View All',
+    keyReady: 'Ready', keyLocal: 'Local', keyMissing: 'Missing Key',
+    activeBadge: 'Active', activate: 'Set Active', probe: 'Probe', probing: 'Probing…',
+    edit: 'Edit', del: 'Delete', more: 'More', visionTag: 'Vision', toolsTag: 'Tools',
+    drawerAddTitle: 'Add Model Provider', drawerEditTitle: 'Edit Model Provider',
+    quickPresets: 'One-Click Presets', presetCustom: 'Custom Compatible',
+    fName: 'Profile Name', fProto: 'Protocol', fUrl: 'Base URL',
+    fModel: 'Model ID', fKeyName: 'Vault Key / Env Name',
+    fApiKey: 'API Key (leave blank to keep existing)',
+    dpapiNote: 'Keys are sealed locally via Windows DPAPI for your user account and never written in plaintext to config.toml or logs.',
+    cancel: 'Cancel', save: 'Save Provider',
+    voiceEngSystem: 'Default Speech', voiceEngModel: 'Voice Model', voiceEngOff: 'Off',
+    voiceSysTitle: 'System Default Speech Recognition (Zero Config)',
+    voiceSysDesc: 'Zero API cost and ready out-of-the-box. Optionally connect an external or local voice model below for higher accuracy.',
+    voiceModelActiveDesc: 'Transcribing via your configured voice model with multi-protocol auto-detection (Form / Chat Audio / DeepSeek ASR).',
+    voiceOffTitle: 'Voice Recognition Disabled', voiceOffDesc: 'Text-only input via Command Palette. Switch back to Default Speech or a Voice Model anytime.',
+    voiceBadgeSys: 'Voice · System', voiceBadgeOff: 'Voice · Off', voiceBadgeModel: 'Voice · ',
+    voiceReady: 'Ready', voiceDisabled: 'Disabled',
+    voiceCaptureTitle: 'Microphone & Trigger', testMic: 'Test Mic', testingMic: 'Sampling…',
+    micDefault: 'Follow Windows Default Microphone',
+    micSelectLabel: 'Input Microphone', micSelectDesc: 'Defaults to the Windows system recording device',
+    voiceModeLabel: 'Trigger Mode', voiceModeDesc: 'Push-to-Talk saves bandwidth; Continuous VAD enables hands-free speech',
+    voiceModePtt: 'Push-to-Talk', voiceModeVad: 'Continuous VAD',
+    voiceLangLabel: 'Recognition Language', voiceLangDesc: 'Language hint passed to system or custom speech recognizer',
+    voiceModelsHeading: 'Optional Voice Models (Not required when using Default Speech)',
+    voiceEmptyTitle: 'No External Voice Model Configured',
+    voiceEmptyDesc: 'Built-in system speech recognition is already active with zero setup. Optionally connect OpenAI Whisper, Groq, SiliconFlow SenseVoice, DashScope Qwen-ASR, DeepSeek ASR, or a local Whisper server.',
+    voiceDrawerAddTitle: 'Add Voice Model', voiceDrawerEditTitle: 'Edit Voice Model',
+    voicePresets: 'One-Click Voice Model Presets', voiceProtoLabel: 'Speech Protocol',
+    voiceProtoAuto: 'Auto-Detect (Recommended: Form / Chat Audio / ASR)',
+    voiceKeyNameLabel: 'Vault Key Name (optional for local servers)',
+    voiceDpapiNote: 'Voice models are completely optional. Click Probe after saving to auto-detect the protocol & latency; deleting all voice models automatically falls back to Default System Speech.',
+    saveVoiceModel: 'Save Voice Model', useVoiceModel: 'Set Active',
+    emptySkillsTitle: 'No Skills Found', emptySkillsDesc: 'Add .toml skill definitions in your local skills folder to reuse desktop workflows.',
+    emptySessions: 'No sessions recorded yet. Click the floating butterfly badge to run your first instruction.',
+    emptyAudit: 'No recent audit events recorded.',
+    skillConfirm: 'Confirmation Required',
+    policyCardTitle: 'Deterministic Local Safety Policy', policyEnforced: 'Enforced',
+    polDeniedLabel: 'Protected / Denied Processes (comma or newline separated)',
+    polDeniedHint: 'Password managers and sensitive apps are automatically shielded & redacted',
+    polKeywordsLabel: 'Confirmation Trigger Keywords (window title match)',
+    polToolsLabel: 'High-Risk Tool / CLI Patterns',
+    polMaxStepsLabel: 'Max Steps per Task', polMaxCostLabel: 'Max Session Spend (USD)',
+    savePolicy: 'Save Safety Policy',
+    colTime: 'Time', colInstruction: 'Instruction', colState: 'State', colSteps: 'Steps', colCost: 'Est. Cost',
+    usageTodayLbl: 'Today Est.', usageTotalLbl: 'Recent Total', usageSessionsLbl: 'Sessions', usageAuditLbl: 'Audit Events',
+    auditHeading: 'Audit Timeline',
+    appearanceTitle: 'General & Appearance', langLabel: 'Display Language',
+    langDesc: 'Updates Control Center, Command Palette, tray tooltip, and menus immediately',
+    langAuto: 'Follow System (Auto)',
+    themeLabel: 'Appearance Theme', themeDesc: 'Neutral Dark, Light, or follow Windows system setting',
+    themeDark: 'Dark', themeLight: 'Light', themeSystem: 'System',
+    quickControlGroupTitle: 'Quick Controls & Hardware Kill Switch',
+    killSwitchTitle: 'Hardware Kill Switch',
+    killSwitchDesc: 'Press Esc twice at any time during task execution to immediately halt input and regain control',
+    killSwitchActive: 'Always Armed',
+    dryRunLabel: 'Default Preview Mode (Dry-Run)', dryRunDesc: 'Simulate planning & annotations without sending real mouse/keyboard input',
+    teachLabel: 'Default Teach Mode (Annotate Only)', teachDesc: 'Draw gentle on-screen highlights so you can click yourself',
+    jpegLabel: 'Screenshot JPEG Quality', jpegDesc: 'Balances OCR clarity and network latency (recommended: 82)',
+    floatingBallLabel: 'Desktop Floating Badge',
+    floatingBallDesc: 'Always-on-top and excluded from screen capture (WDA_EXCLUDEFROMCAPTURE)',
+    resetBallBtn: 'Reset Position',
+    aboutGroupTitle: 'About Swoop',
+    aboutVersionLabel: 'Version', aboutVersionDesc: 'Native Windows Desktop AI Operator',
+    dataDirLabel: 'Config & Data Folder', logDirLabel: 'Runtime & Audit Logs Folder',
+    openFolder: 'Open Folder',
+    collapseTip: 'Collapse sidebar', expandTip: 'Expand sidebar'
+  },
+  'zh-TW': {
+    navWorkbench: '工作台', navProviders: '模型供應商', navVoice: '語音辨識',
+    navSkills: 'Skills', navPolicy: '安全策略', navSessions: '工作階段', navAudit: '用量與稽核',
+    navSettings: '設定', footerCmd: '快捷指令',
+    todaySpendPrefix: '今日 ',
+    runModeLabel: '運行模式',
+    modeSegDry: '預覽模式', modeSegTeach: '教學模式', modeSegLive: '即時執行',
+    wbProvidersTitle: '模型通道',
+    filterAll: '全部供應商', filterReady: '已就緒', filterLocal: '本地模型',
+    filterEmpty: '目前篩選條件下沒有符合的模型供應商。',
+    probeNow: '探測目前通道', openCmd: '開啟快捷指令',
+    addProvider: '新增供應商', addVoiceModel: '接入語音模型', refresh: '重新整理', openSkillsDir: '開啟 Skills 目錄',
+    recentTasks: '最近任務', viewAll: '檢視全部',
+    keyReady: '已就緒', keyLocal: '本地免金鑰', keyMissing: '未設定金鑰',
+    activeBadge: '目前啟用', activate: '設為啟用', probe: '探測', probing: '探測中…',
+    edit: '編輯', del: '刪除', more: '更多', visionTag: '視覺', toolsTag: '工具',
+    drawerAddTitle: '新增模型供應商', drawerEditTitle: '編輯模型供應商',
+    quickPresets: '一鍵預設範本', presetCustom: '自訂相容',
+    fName: '設定名稱', fProto: '介面協定', fUrl: 'API 位址（Base URL）',
+    fModel: '模型 ID', fKeyName: '憑證庫鍵名 / 環境變數名',
+    fApiKey: 'API 金鑰（留空則保留現有金鑰）',
+    dpapiNote: '金鑰透過 Windows DPAPI 綁定目前使用者加密保存，絕不以明文寫入 config.toml 或日誌。',
+    cancel: '取消', save: '儲存供應商',
+    voiceEngSystem: '預設語音辨識', voiceEngModel: '接入語音模型', voiceEngOff: '關閉',
+    voiceSysTitle: '系統預設語音辨識（免設定）',
+    voiceSysDesc: '免 API 費用、開箱即用；如需更高辨識精度，可隨時在下方接入雲端或本地語音模型。',
+    voiceModelActiveDesc: '目前由自訂語音模型負責轉寫，支援多協定自動探測（Form / Chat Audio / DeepSeek ASR）。',
+    voiceOffTitle: '語音辨識已關閉', voiceOffDesc: '目前僅使用文字輸入，可隨時重新啟用預設語音辨識或語音模型。',
+    voiceBadgeSys: '語音 · 系統預設', voiceBadgeOff: '語音 · 已關閉', voiceBadgeModel: '語音 · ',
+    voiceReady: '已就緒', voiceDisabled: '已停用',
+    voiceCaptureTitle: '麥克風與收音方式', testMic: '測試麥克風', testingMic: '取樣中…',
+    micDefault: '跟隨 Windows 系統預設麥克風',
+    micSelectLabel: '輸入麥克風', micSelectDesc: '預設跟隨 Windows 系統錄音裝置',
+    voiceModeLabel: '觸發方式', voiceModeDesc: '按住說話更省流量，持續監聽支援免手動開口即說',
+    voiceModePtt: '按住說話', voiceModeVad: '持續監聽 (VAD)',
+    voiceLangLabel: '辨識語種偏好', voiceLangDesc: '用於提示語音辨識引擎提升準確率',
+    voiceModelsHeading: '可選語音模型（不設定亦可使用預設語音辨識）',
+    voiceEmptyTitle: '尚未接入外部語音模型',
+    voiceEmptyDesc: '預設已啟用系統內建語音辨識，無需填寫任何金鑰即可使用；亦可按需接入 OpenAI Whisper、Groq、SiliconFlow、Qwen-ASR、DeepSeek ASR 或本地 Whisper。',
+    voiceDrawerAddTitle: '接入語音模型', voiceDrawerEditTitle: '編輯語音模型',
+    voicePresets: '一鍵語音模型預設', voiceProtoLabel: '語音介面協定',
+    voiceProtoAuto: '自動探測（推薦：Form / Chat Audio / ASR）',
+    voiceKeyNameLabel: '憑證庫鍵名（本地服務可留空）',
+    voiceDpapiNote: '語音模型完全可選。儲存後可點擊「探測」自動辨識協定與延遲；刪除後會自動回退至系統預設語音辨識。',
+    saveVoiceModel: '儲存語音模型', useVoiceModel: '設為啟用',
+    emptySkillsTitle: '尚未新增自訂技能', emptySkillsDesc: '可在本地 skills 目錄放置 .toml 技能範本以複用操作流程。',
+    emptySessions: '尚無歷史工作階段。點擊桌面懸浮球開始第一條指令。',
+    emptyAudit: '尚無近期稽核事件。',
+    skillConfirm: '提交前人工確認',
+    policyCardTitle: '本地確定性安全護欄', policyEnforced: '即時生效',
+    polDeniedLabel: '受保護 / 禁止存取程序（換行或逗號分隔）',
+    polDeniedHint: '密碼管理器等敏感視窗將自動跳過與遮蔽',
+    polKeywordsLabel: '高危視窗確認觸發詞', polToolsLabel: '高危命令 / 工具攔截詞',
+    polMaxStepsLabel: '單任務最大步數上限', polMaxCostLabel: '單次工作階段費用上限（USD）',
+    savePolicy: '儲存安全策略',
+    colTime: '時間', colInstruction: '指令', colState: '狀態', colSteps: '步數', colCost: '估算費用',
+    usageTodayLbl: '今日估算用量', usageTotalLbl: '近期累計', usageSessionsLbl: '工作階段數', usageAuditLbl: '稽核事件',
+    auditHeading: '稽核事件時間軸',
+    appearanceTitle: '通用與外觀', langLabel: '介面語言',
+    langDesc: '立即同步至控制中心、快捷指令框、系統匣與右鍵選單',
+    langAuto: '跟隨系統 (Auto)',
+    themeLabel: '外觀主題', themeDesc: '中性深色、淺色或跟隨 Windows 系統設定',
+    themeDark: '深色', themeLight: '淺色', themeSystem: '跟隨系統',
+    quickControlGroupTitle: '快捷操控與硬體急停',
+    killSwitchTitle: '硬體急停（Hardware Kill Switch）',
+    killSwitchDesc: '在任何任務執行期間，連按兩次 Esc 鍵立即中斷所有鍵鼠操作並釋放控制權',
+    killSwitchActive: '始終就緒',
+    dryRunLabel: '預設預覽模式（Dry-Run）', dryRunDesc: '僅模擬推理與標註，不觸發真實鍵鼠輸入',
+    teachLabel: '預設教學模式（Teach Mode）', teachDesc: '僅在螢幕上繪製柔和標註引導，由您親自點擊',
+    jpegLabel: '視覺截圖壓縮畫質', jpegDesc: '平衡文字辨識清晰度與傳輸延遲（建議 82）',
+    floatingBallLabel: '桌面懸浮球',
+    floatingBallDesc: '置頂顯示並自動排除截圖擷取（WDA_EXCLUDEFROMCAPTURE），可隨時復位至主螢幕頂部',
+    resetBallBtn: '重設懸浮球位置',
+    aboutGroupTitle: '關於 Swoop',
+    aboutVersionLabel: '目前版本', aboutVersionDesc: 'Windows 原生桌面智慧操作助手',
+    dataDirLabel: '設定與資料目錄', logDirLabel: '運行日誌與稽核目錄',
+    openFolder: '開啟目錄',
+    collapseTip: '收起側邊欄', expandTip: '展開側邊欄'
+  },
+  'ja-JP': {
+    navWorkbench: 'ワークベンチ', navProviders: 'プロバイダー', navVoice: '音声認識',
+    navSkills: 'Skills', navPolicy: '安全ポリシー', navSessions: 'セッション', navAudit: '利用量と監査',
+    navSettings: '設定', footerCmd: 'コマンド',
+    todaySpendPrefix: '今日 ',
+    runModeLabel: '実行モード',
+    modeSegDry: 'プレビュー', modeSegTeach: 'ティーチ', modeSegLive: '実機実行',
+    wbProvidersTitle: 'モデルチャネル',
+    filterAll: 'すべて', filterReady: '準備完了', filterLocal: 'ローカル',
+    filterEmpty: '条件に一致するプロバイダーがありません。',
+    probeNow: '接続テスト', openCmd: 'コマンドパレット',
+    addProvider: 'プロバイダー追加', addVoiceModel: '音声モデル追加', refresh: '更新', openSkillsDir: 'Skills フォルダ',
+    recentTasks: '最近のタスク', viewAll: 'すべて表示',
+    keyReady: '準備完了', keyLocal: 'ローカル', keyMissing: 'キー未設定',
+    activeBadge: '有効', activate: '有効化', probe: 'テスト', probing: '確認中…',
+    edit: '編集', del: '削除', more: 'その他', visionTag: 'Vision', toolsTag: 'Tools',
+    drawerAddTitle: 'プロバイダーを追加', drawerEditTitle: 'プロバイダーを編集',
+    quickPresets: 'ワンクリックプリセット', presetCustom: 'カスタム互換',
+    fName: 'プロファイル名', fProto: 'プロトコル', fUrl: 'ベース URL',
+    fModel: 'モデル ID', fKeyName: 'キー保存名 / 環境変数名',
+    fApiKey: 'API キー（空欄で既存キーを維持）',
+    dpapiNote: 'API キーは Windows DPAPI で暗号化保存され、config.toml やログに平文出力されません。',
+    cancel: 'キャンセル', save: '保存',
+    voiceEngSystem: '標準音声認識', voiceEngModel: '音声モデル', voiceEngOff: 'オフ',
+    voiceSysTitle: 'システム標準音声認識（設定不要）',
+    voiceSysDesc: 'API キー不要ですぐに利用できます。より高精度な認識が必要な場合は下から音声モデルを追加できます。',
+    voiceModelActiveDesc: '設定した音声モデルで文字起こしを行います（Form / Chat Audio / DeepSeek ASR 自動対応）。',
+    voiceOffTitle: '音声認識オフ', voiceOffDesc: '現在はテキスト入力のみ有効です。いつでも標準音声認識や音声モデルに切り替えられます。',
+    voiceBadgeSys: '音声 · システム標準', voiceBadgeOff: '音声 · オフ', voiceBadgeModel: '音声 · ',
+    voiceReady: '準備完了', voiceDisabled: '無効',
+    voiceCaptureTitle: 'マイクと入力モード', testMic: 'マイクテスト', testingMic: '測定中…',
+    micDefault: 'Windows 標準マイクを使用',
+    micSelectLabel: '入力マイク', micSelectDesc: '既定では Windows の標準録音デバイスを使用します',
+    voiceModeLabel: '入力トリガー', voiceModeDesc: 'プッシュトゥトークまたは常時待機（VAD）を選択します',
+    voiceModePtt: 'プッシュトゥトーク', voiceModeVad: '常時待機 (VAD)',
+    voiceLangLabel: '認識言語ヒント', voiceLangDesc: '音声認識の精度を高めるための優先言語です',
+    voiceModelsHeading: 'オプション音声モデル（未設定でも標準音声認識が使えます）',
+    voiceEmptyTitle: '外部音声モデルは未設定です',
+    voiceEmptyDesc: 'システム標準の音声認識がすでに有効です。必要に応じて OpenAI Whisper、Groq、SiliconFlow、Qwen-ASR、DeepSeek ASR、ローカル Whisper などを追加できます。',
+    voiceDrawerAddTitle: '音声モデルを追加', voiceDrawerEditTitle: '音声モデルを編集',
+    voicePresets: 'ワンクリックプリセット', voiceProtoLabel: '音声プロトコル',
+    voiceProtoAuto: '自動検出（推奨: Form / Chat Audio / ASR）',
+    voiceKeyNameLabel: 'キー保存名（ローカルは空欄可）',
+    voiceDpapiNote: '音声モデルの接続は任意です。保存後に「テスト」でプロトコルと応答速度を自動確認できます。',
+    saveVoiceModel: '音声モデルを保存', useVoiceModel: '有効化',
+    emptySkillsTitle: 'スキルが見つかりません', emptySkillsDesc: 'ローカルの skills フォルダに .toml 定義を追加できます。',
+    emptySessions: 'セッション履歴がありません。フローティングボールから指示を入力してください。',
+    emptyAudit: '直近の監査イベントはありません。',
+    skillConfirm: '実行前に確認',
+    policyCardTitle: 'ローカル安全ガードレール', policyEnforced: '適用中',
+    polDeniedLabel: '保護・ブロック対象プロセス（改行またはカンマ区切り）',
+    polDeniedHint: 'パスワードマネージャー等の機密ウィンドウは自動的に保護・マスクされます',
+    polKeywordsLabel: '確認ダイアログ発火キーワード（ウィンドウタイトル）',
+    polToolsLabel: '高リスクコマンド / ツールパターン',
+    polMaxStepsLabel: '1タスクあたりの最大ステップ数', polMaxCostLabel: '1セッションあたりの上限コスト（USD）',
+    savePolicy: 'ポリシーを保存',
+    colTime: '時刻', colInstruction: '指示内容', colState: '状態', colSteps: 'ステップ', colCost: '推定コスト',
+    usageTodayLbl: '本日の推定利用量', usageTotalLbl: '直近合計', usageSessionsLbl: 'セッション数', usageAuditLbl: '監査イベント',
+    auditHeading: '監査イベントタイムライン',
+    appearanceTitle: '一般・外観', langLabel: '表示言語',
+    langDesc: 'コントロールセンター・コマンドパレット・トレイメニューへ即座に反映されます',
+    langAuto: 'システムに従う (Auto)',
+    themeLabel: 'テーマ', themeDesc: 'ダーク・ライト・Windows システム連動',
+    themeDark: 'ダーク', themeLight: 'ライト', themeSystem: 'システム',
+    quickControlGroupTitle: 'クイック操作と緊急停止',
+    killSwitchTitle: 'ハードウェア緊急停止 (Kill Switch)',
+    killSwitchDesc: 'タスク実行中に Esc キーを2回連続で押すと、即座に入力を中断して制御を返却します',
+    killSwitchActive: '常時待機中',
+    dryRunLabel: '既定のプレビューモード（Dry-Run）', dryRunDesc: '推論と注釈のみを行い、実際のマウス・キーボード入力は送信しません',
+    teachLabel: '既定のティーチモード（画面注釈のみ）', teachDesc: '操作位置を画面上にハイライト表示し、ユーザー自身がクリックします',
+    jpegLabel: 'スクリーンショット画質（JPEG）', jpegDesc: '文字の鮮明さと通信速度のバランスを調整します（推奨 82）',
+    floatingBallLabel: 'フローティングバッジ',
+    floatingBallDesc: '最前面表示かつキャプチャ除外（WDA_EXCLUDEFROMCAPTURE）。いつでも初期位置へ戻せます',
+    resetBallBtn: '位置をリセット',
+    aboutGroupTitle: 'Swoop について',
+    aboutVersionLabel: 'バージョン', aboutVersionDesc: 'Windows ネイティブ AI デスクトップアシスタント',
+    dataDirLabel: '設定・データフォルダ', logDirLabel: 'ログ・監査フォルダ',
+    openFolder: 'フォルダを開く',
+    collapseTip: 'サイドバーを折りたたむ', expandTip: 'サイドバーを展開'
+  }
+};
+
+const PAGE_ICONS = {
+  overview: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>',
+  providers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>',
+  voice: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>',
+  skills: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+  policy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>',
+  sessions: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>',
+  audit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+  settings: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>'
+};
+
+const PRESETS = {
+  openai: { name: 'openai', protocol: 'openai_chat', base_url: 'https://api.openai.com/v1', model_id: 'gpt-4.1', key_name: 'OPENAI_API_KEY' },
+  anthropic: { name: 'anthropic', protocol: 'anthropic', base_url: 'https://api.anthropic.com', model_id: 'claude-sonnet-4-20250514', key_name: 'ANTHROPIC_API_KEY' },
+  deepseek: { name: 'deepseek', protocol: 'openai_chat', base_url: 'https://api.deepseek.com/v1', model_id: 'deepseek-chat', key_name: 'DEEPSEEK_API_KEY' },
+  ollama: { name: 'ollama', protocol: 'ollama', base_url: 'http://127.0.0.1:11434/v1', model_id: 'qwen2.5vl:7b', key_name: 'OLLAMA_API_KEY' },
+  custom: { name: 'custom', protocol: 'openai_chat', base_url: 'https://', model_id: '', key_name: 'CUSTOM_API_KEY' }
+};
+
+const VOICE_PRESETS = {
+  openai_whisper: { name: 'openai-whisper', protocol: 'form', base_url: 'https://api.openai.com/v1', model_id: 'gpt-4o-mini-transcribe', key_name: 'OPENAI_API_KEY' },
+  groq: { name: 'groq-whisper', protocol: 'form', base_url: 'https://api.groq.com/openai/v1', model_id: 'whisper-large-v3-turbo', key_name: 'GROQ_API_KEY' },
+  siliconflow: { name: 'siliconflow-sensevoice', protocol: 'form', base_url: 'https://api.siliconflow.cn/v1', model_id: 'FunAudioLLM/SenseVoiceSmall', key_name: 'SILICONFLOW_API_KEY' },
+  dashscope: { name: 'dashscope-qwen-asr', protocol: 'chat_audio', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model_id: 'qwen-audio-asr', key_name: 'DASHSCOPE_API_KEY' },
+  deepseek_asr: { name: 'deepseek-asr', protocol: 'deepseek_asr', base_url: 'https://api.deepseek.com', model_id: 'deepseek-asr', key_name: 'DEEPSEEK_API_KEY' },
+  local_whisper: { name: 'local-whisper', protocol: 'form', base_url: 'http://127.0.0.1:8000/v1', model_id: 'whisper-large-v3', key_name: '' },
+  custom: { name: 'custom-voice', protocol: 'auto', base_url: 'https://', model_id: '', key_name: 'SWOOP_VOICE_API_KEY' }
+};
+
+let state = null;
+let currentPage = 'overview';
+let providerFilter = 'all';
+let sidebarCollapsed = false;
+const probeCache = {};
+const probingSet = new Set();
+const voiceProbeCache = {};
+const voiceProbingSet = new Set();
+let testingMic = false;
+let policyDirty = false;
+let burstTimer = null;
+
+function post(obj) {
+  if (window.chrome && window.chrome.webview) {
+    window.chrome.webview.postMessage(JSON.stringify(obj));
+  }
+}
+
+function t(key) {
+  const lang = (state && state.resolved_lang) || 'zh-CN';
+  return (I18N[lang] && I18N[lang][key]) || I18N['en-US'][key] || key;
+}
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function showToast(level, message) {
+  const stack = document.getElementById('toastStack');
+  const el = document.createElement('div');
+  el.className = `toast ${level || 'info'}`;
+  el.innerHTML = `<span class="t-dot"></span><span>${esc(message)}</span>`;
+  stack.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transform = 'translateY(-4px)';
+    el.style.transition = 'opacity .18s ease, transform .18s ease';
+    setTimeout(() => el.remove(), 200);
+  }, 3400);
+}
+
+function closeMoreMenus() {
+  document.querySelectorAll('.more-menu.open').forEach(m => m.classList.remove('open'));
+}
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.more-wrap')) closeMoreMenus();
+});
+
+// Sidebar collapse toggle & collapsed-logo restore
+const appRoot = document.getElementById('appRoot');
+const btnToggleSidebar = document.getElementById('btnToggleSidebar');
+const bf = document.getElementById('brandButterfly');
+
+function updateSidebarTooltips() {
+  btnToggleSidebar.title = sidebarCollapsed ? t('expandTip') : t('collapseTip');
+  bf.title = sidebarCollapsed ? t('expandTip') : 'Swoop';
+  document.querySelectorAll('.nav-item[data-page]').forEach(btn => {
+    const lbl = btn.querySelector('.nav-label');
+    btn.title = sidebarCollapsed && lbl ? lbl.textContent : '';
+  });
+  document.getElementById('btnSidebarCmd').title = sidebarCollapsed ? t('footerCmd') : '';
+  document.getElementById('btnSidebarSettings').title = sidebarCollapsed ? t('navSettings') : '';
+}
+btnToggleSidebar.addEventListener('click', () => {
+  sidebarCollapsed = !sidebarCollapsed;
+  appRoot.classList.toggle('sidebar-collapsed', sidebarCollapsed);
+  updateSidebarTooltips();
+});
+
+// Butterfly tap burst (also expands sidebar when collapsed)
+bf.addEventListener('click', () => {
+  if (sidebarCollapsed) {
+    sidebarCollapsed = false;
+    appRoot.classList.remove('sidebar-collapsed');
+    updateSidebarTooltips();
+  }
+  bf.classList.remove('bursting');
+  clearTimeout(burstTimer);
+  requestAnimationFrame(() => {
+    bf.classList.add('bursting');
+    burstTimer = setTimeout(() => bf.classList.remove('bursting'), 1100);
+  });
+});
+
+// Integrated frameless window drag, double-click maximize, edge resize, and caption buttons
+let isWindowMaximized = false;
+const RESIZE_EDGE = 5;
+
+function detectResizeEdge(e) {
+  if (isWindowMaximized) return '';
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  const top = e.clientY <= RESIZE_EDGE;
+  const bottom = e.clientY >= h - RESIZE_EDGE;
+  const left = e.clientX <= RESIZE_EDGE;
+  const right = e.clientX >= w - RESIZE_EDGE;
+  if (top && left) return 'nw';
+  if (top && right) return 'ne';
+  if (bottom && left) return 'sw';
+  if (bottom && right) return 'se';
+  if (top) return 'n';
+  if (bottom) return 's';
+  if (left) return 'w';
+  if (right) return 'e';
+  return '';
+}
+
+const EDGE_CURSORS = {
+  n: 'ns-resize', s: 'ns-resize',
+  e: 'ew-resize', w: 'ew-resize',
+  nw: 'nwse-resize', se: 'nwse-resize',
+  ne: 'nesw-resize', sw: 'nesw-resize'
+};
+
+window.addEventListener('mousemove', (e) => {
+  const edge = detectResizeEdge(e);
+  document.body.style.cursor = edge ? EDGE_CURSORS[edge] : '';
+});
+
+window.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  const edge = detectResizeEdge(e);
+  if (edge) {
+    e.preventDefault();
+    post({ type: 'window_resize', edge });
+    return;
+  }
+  const inDragHeader = e.target.closest('#winTopbar, .brand-row');
+  if (inDragHeader && !e.target.closest('button, a, input, select, .butterfly-wrap, .status-chip')) {
+    e.preventDefault();
+    post({ type: 'window_drag' });
+  }
+});
+
+document.getElementById('winTopbar').addEventListener('dblclick', (e) => {
+  if (!e.target.closest('button, a, input, select, .status-chip')) {
+    post({ type: 'window_toggle_maximize' });
+  }
+});
+
+document.getElementById('btnWinMin').addEventListener('click', () => post({ type: 'window_minimize' }));
+document.getElementById('btnWinMax').addEventListener('click', () => post({ type: 'window_toggle_maximize' }));
+document.getElementById('btnWinClose').addEventListener('click', () => post({ type: 'window_close' }));
+
+function updateWindowMaxIcon(maximized) {
+  isWindowMaximized = !!maximized;
+  const icon = document.getElementById('winMaxIcon');
+  if (!icon) return;
+  icon.innerHTML = isWindowMaximized
+    ? '<rect x="6" y="7" width="12" height="12" rx="1.5"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h8A1.5 1.5 0 0 1 20 5.5v8A1.5 1.5 0 0 1 18.5 15H17"/>'
+    : '<rect x="4" y="4" width="16" height="16" rx="2"/>';
+}
+
+// Page routing
+function setPage(page) {
+  currentPage = page;
+  closeMoreMenus();
+  document.querySelectorAll('.nav-item[data-page]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.page === page);
+  });
+  document.getElementById('btnSidebarSettings').classList.toggle('active', page === 'settings');
+  document.querySelectorAll('.page').forEach(sec => {
+    sec.classList.toggle('active', sec.id === `page-${page}`);
+  });
+  renderTopbar();
+}
+
+document.getElementById('navMenu').addEventListener('click', (e) => {
+  const btn = e.target.closest('.nav-item[data-page]');
+  if (btn && btn.dataset.page) setPage(btn.dataset.page);
+});
+document.getElementById('btnSidebarSettings').addEventListener('click', () => setPage('settings'));
+document.getElementById('btnSidebarCmd').addEventListener('click', () => post({ type: 'open_command_palette' }));
+
+function renderTopbar() {
+  const titleKeys = {
+    overview: 'navWorkbench',
+    providers: 'navProviders',
+    voice: 'navVoice',
+    skills: 'navSkills',
+    policy: 'navPolicy',
+    sessions: 'navSessions',
+    audit: 'navAudit',
+    settings: 'navSettings'
+  };
+  document.getElementById('topbarIcon').innerHTML = PAGE_ICONS[currentPage] || PAGE_ICONS.overview;
+  document.getElementById('pageTitle').textContent = t(titleKeys[currentPage] || 'navWorkbench');
+
+  // Minimal neutral status chip in topbar
+  const statusChip = document.getElementById('topbarStatus');
+  const statusDot = document.getElementById('topbarStatusDot');
+  const statusTxt = document.getElementById('topbarStatusText');
+
+  let showChip = false;
+  if (state) {
+    if (currentPage === 'overview' || currentPage === 'providers') {
+      const active = state.providers.find(p => p.is_active) || state.providers[0];
+      if (active) {
+        showChip = true;
+        statusDot.className = 'dot ' + (active.key_ready ? 'ok' : 'warn');
+        const label = active.is_local ? t('keyLocal') : (active.key_ready ? t('keyReady') : t('keyMissing'));
+        statusTxt.textContent = `${active.name} · ${label}`;
+      }
+    } else if (currentPage === 'voice' && state.voice) {
+      showChip = true;
+      if (state.voice.engine === 'disabled') {
+        statusDot.className = 'dot';
+        statusTxt.textContent = t('voiceDisabled');
+      } else {
+        statusDot.className = 'dot ok';
+        statusTxt.textContent = state.voice.engine === 'model' && state.voice.active_provider
+          ? state.voice.active_provider
+          : t('voiceEngSystem');
+      }
+    } else if (currentPage === 'policy') {
+      showChip = true;
+      statusDot.className = 'dot ok';
+      statusTxt.textContent = t('policyEnforced');
+    }
+  }
+  statusChip.style.display = showChip ? 'inline-flex' : 'none';
+
+  const refreshBtn = `<button class="icon-ghost-btn" data-top-action="refresh" type="button" title="${esc(t('refresh'))}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+  </button>`;
+
+  const actions = document.getElementById('topbarActions');
+  if (currentPage === 'overview') {
+    actions.innerHTML = `${refreshBtn}<button class="btn btn-primary btn-sm" data-top-action="open-cmd" type="button">${esc(t('openCmd'))}</button>`;
+  } else if (currentPage === 'providers') {
+    actions.innerHTML = `${refreshBtn}<button class="btn btn-primary btn-sm" data-top-action="add-provider" type="button">+ ${esc(t('addProvider'))}</button>`;
+  } else if (currentPage === 'voice') {
+    actions.innerHTML = `${refreshBtn}<button class="btn btn-primary btn-sm" data-top-action="add-voice" type="button">+ ${esc(t('addVoiceModel'))}</button>`;
+  } else if (currentPage === 'skills') {
+    actions.innerHTML = `${refreshBtn}<button class="btn btn-sm" data-top-action="open-skills" type="button">${esc(t('openSkillsDir'))}</button>`;
+  } else {
+    actions.innerHTML = refreshBtn;
+  }
+}
+
+document.getElementById('topbarActions').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-top-action]');
+  if (!btn) return;
+  const act = btn.dataset.topAction;
+  if (act === 'refresh') post({ type: 'refresh' });
+  else if (act === 'open-cmd') post({ type: 'open_command_palette' });
+  else if (act === 'add-provider') openDrawer(null);
+  else if (act === 'add-voice') openVoiceDrawer(null);
+  else if (act === 'open-skills') post({ type: 'open_dir', target: 'skills' });
+});
+
+function applyStaticI18n() {
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    el.textContent = t(el.dataset.i18n);
+  });
+  updateSidebarTooltips();
+  renderTopbar();
+}
+
+function protocolIconSvg(proto, name) {
+  const p = String(proto || '').toLowerCase();
+  const n = String(name || '').toLowerCase();
+  if (p.includes('anthropic') || n.includes('claude')) {
+    return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 4L6 20"/><path d="M10.5 4L18 20"/><path d="M8.5 14h7"/></svg>';
+  }
+  if (p.includes('deepseek') || n.includes('deepseek')) {
+    return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 13c1.5-2.5 4.5-2.5 6 0s4.5 2.5 5 0"/><circle cx="9.5" cy="9.5" r="1" fill="currentColor" stroke="none"/></svg>';
+  }
+  if (p.includes('ollama') || n.includes('ollama') || n.includes('local')) {
+    return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>';
+  }
+  if (p.includes('form') || p.includes('asr') || p.includes('chat_audio') || p === 'auto') {
+    return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>';
+  }
+  // OpenAI / OpenAI-compatible geometric aperture
+  return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a4.5 4.5 0 0 1 4.5 4.5v1.5l3 1.7a4.5 4.5 0 0 1-4.5 7.8l-1.5-.9-1.5.9A4.5 4.5 0 0 1 4.5 14v-1.7l-1.5-.8A4.5 4.5 0 0 1 7.5 3.7L9 4.6V4.5A4.5 4.5 0 0 1 12 3z"/><circle cx="12" cy="12" r="2.2"/></svg>';
+}
+
+function stateDotClass(st) {
+  const s = String(st || '').toLowerCase();
+  if (s.includes('error') || s.includes('fail') || s.includes('block')) return 'danger';
+  if (s.includes('pause') || s.includes('wait') || s.includes('takeover')) return 'warn';
+  return 'ok';
+}
+
+function renderAll() {
+  if (!state) return;
+  document.documentElement.setAttribute('data-theme', state.resolved_theme);
+  document.documentElement.lang = state.resolved_lang;
+  document.getElementById('versionTag').textContent = `v${state.version}`;
+  applyStaticI18n();
+
+  // Sidebar today cost badge
+  const todayCost = typeof state.today_cost_usd === 'number' ? state.today_cost_usd : 0;
+  document.getElementById('navTodayCost').textContent = `${t('todaySpendPrefix')}$${todayCost.toFixed(2)}`;
+
+  // Settings sync
+  document.getElementById('setLang').value = state.language_pref;
+  document.querySelectorAll('#themeSegment .seg-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.themePref === state.theme_pref);
+  });
+  document.getElementById('setDryRun').classList.toggle('on', state.default_dry_run);
+  document.getElementById('setJpeg').value = state.jpeg_quality;
+  document.getElementById('setJpegVal').textContent = state.jpeg_quality;
+  document.getElementById('dataDirText').textContent = state.data_dir;
+  document.getElementById('logDirText').textContent = state.log_dir;
+
+  // Workbench mode segmented control
+  const activeWbMode = state.default_dry_run ? 'dry' : 'live';
+  document.querySelectorAll('#wbModeSegment .seg-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.wbMode === activeWbMode);
+  });
+
+  // Workbench voice chip
+  const v = state.voice;
+  const wbVoiceDot = document.getElementById('wbVoiceDot');
+  const wbVoiceText = document.getElementById('wbVoiceText');
+  if (v) {
+    if (v.engine === 'disabled') {
+      wbVoiceDot.className = 'dot';
+      wbVoiceText.textContent = t('voiceBadgeOff');
+    } else if (v.engine === 'model' && v.active_provider) {
+      wbVoiceDot.className = 'dot ok';
+      wbVoiceText.textContent = `${t('voiceBadgeModel')}${v.active_provider}`;
+    } else {
+      wbVoiceDot.className = 'dot ok';
+      wbVoiceText.textContent = t('voiceBadgeSys');
+    }
+  }
+
+  // Workbench provider list + recent tasks
+  document.getElementById('wbProviderCount').textContent = String(state.providers.length);
+  renderProviderRows(state.providers, document.getElementById('wbProviderList'), 'wb');
+
+  const ovRecent = document.getElementById('ovRecentList');
+  if (state.sessions.length === 0) {
+    ovRecent.innerHTML = `<div style="color:var(--muted);font-size:12.5px;padding:16px;">${esc(t('emptySessions'))}</div>`;
+  } else {
+    ovRecent.innerHTML = state.sessions.slice(0, 4).map(s => `
+      <div class="list-row">
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:12.5px;font-weight:520;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(s.instruction)}</div>
+          <div class="num" style="font-size:11px;color:var(--muted);margin-top:1px;">${esc(s.created_at)} · ${s.steps_taken} steps · $${s.total_cost_usd.toFixed(4)}</div>
+        </div>
+        <span class="pill"><span class="dot ${stateDotClass(s.final_state)}"></span>${esc(s.final_state)}</span>
+      </div>
+    `).join('');
+  }
+
+  renderProvidersPage();
+  renderVoice();
+  renderSkills();
+  renderPolicy();
+  renderSessions();
+  renderAudit(todayCost);
+}
+
+// Shared compact horizontal provider card renderer (CC Switch style)
+function renderProviderRows(list, container, scope) {
+  const canDelete = state && state.providers.length > 1;
+  if (!list || list.length === 0) {
+    container.innerHTML = `<div class="empty-state"><p style="margin:0;">${esc(t('filterEmpty'))}</p></div>`;
+    return;
+  }
+  container.innerHTML = list.map((p, idx) => {
+    const probing = probingSet.has(p.name);
+    const pr = probeCache[p.name];
+    let probeTags = '';
+    if (pr && pr.ok) {
+      probeTags += `<span class="pill num"><span class="dot ok"></span>${pr.latency_ms} ms</span>`;
+      if (pr.supports_vision) probeTags += `<span class="pill">${esc(t('visionTag'))}</span>`;
+      if (pr.supports_tools) probeTags += `<span class="pill">${esc(t('toolsTag'))}</span>`;
+    } else if (pr && !pr.ok) {
+      probeTags += `<span class="pill"><span class="dot danger"></span>Probe ✕</span>`;
+    }
+
+    const keyDot = p.key_ready ? 'ok' : 'warn';
+    const keyLabel = p.is_local ? t('keyLocal') : (p.key_ready ? t('keyReady') : t('keyMissing'));
+    const menuId = `more-${scope}-${idx}`;
+
+    return `
+      <div class="provider-row ${p.is_active ? 'is-active' : ''}">
+        <div class="provider-left">
+          <div class="proto-icon-box" aria-hidden="true">${protocolIconSvg(p.protocol, p.name)}</div>
+          <div class="provider-info">
+            <div class="provider-top">
+              <span class="provider-name">${esc(p.name)}</span>
+              ${p.is_active ? `<span class="pill">${esc(t('activeBadge'))}</span>` : ''}
+              <span class="pill">${esc(p.protocol)}</span>
+              <span class="pill"><span class="dot ${keyDot}"></span>${esc(keyLabel)}</span>
+              ${probeTags}
+            </div>
+            <div class="provider-sub">${esc(p.model_id)} · ${esc(p.base_url)}</div>
+          </div>
+        </div>
+        <div class="provider-actions">
+          <button class="icon-ghost-btn" type="button" ${probing ? 'disabled' : ''} data-action="probe" data-name="${esc(p.name)}" title="${esc(probing ? t('probing') : t('probe'))}">
+            ${probing ? '<span class="spinner"></span>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>'}
+          </button>
+          <button class="icon-ghost-btn" type="button" data-action="edit" data-name="${esc(p.name)}" title="${esc(t('edit'))}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z"/></svg>
+          </button>
+          <div class="more-wrap">
+            <button class="icon-ghost-btn" type="button" data-more-toggle="${menuId}" title="${esc(t('more'))}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+            </button>
+            <div class="more-menu" id="${menuId}">
+              ${p.is_active ? '' : `<button class="more-item" type="button" data-action="activate" data-name="${esc(p.name)}">${esc(t('activate'))}</button>`}
+              <button class="more-item" type="button" data-action="probe" data-name="${esc(p.name)}">${esc(t('probe'))}</button>
+              <button class="more-item" type="button" data-action="edit" data-name="${esc(p.name)}">${esc(t('edit'))}</button>
+              ${canDelete ? `<button class="more-item danger" type="button" data-action="delete" data-name="${esc(p.name)}">${esc(t('del'))}</button>` : ''}
+            </div>
+          </div>
+          <button class="switch ${p.is_active ? 'on' : ''}" type="button" data-action="activate" data-name="${esc(p.name)}" aria-label="${esc(t('activate'))}" title="${esc(p.is_active ? t('activeBadge') : t('activate'))}"></button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function renderProvidersPage() {
+  if (!state) return;
+  document.querySelectorAll('#providerFilterSegment .seg-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.filter === providerFilter);
+  });
+  let filtered = state.providers;
+  if (providerFilter === 'ready') filtered = state.providers.filter(p => p.key_ready);
+  else if (providerFilter === 'local') filtered = state.providers.filter(p => p.is_local);
+
+  document.getElementById('providerFilterCount').textContent = `${filtered.length} / ${state.providers.length}`;
+  renderProviderRows(filtered, document.getElementById('providerList'), 'prov');
+}
+
+function handleProviderContainerClick(e) {
+  const moreToggle = e.target.closest('[data-more-toggle]');
+  if (moreToggle) {
+    e.stopPropagation();
+    const id = moreToggle.dataset.moreToggle;
+    const menu = document.getElementById(id);
+    const wasOpen = menu && menu.classList.contains('open');
+    closeMoreMenus();
+    if (menu && !wasOpen) menu.classList.add('open');
+    return;
+  }
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  closeMoreMenus();
+  const action = btn.dataset.action;
+  const name = btn.dataset.name;
+  if (!name) return;
+  if (action === 'activate') post({ type: 'set_active', name });
+  else if (action === 'probe') triggerProbe(name);
+  else if (action === 'edit') openDrawer(name);
+  else if (action === 'delete') post({ type: 'delete_provider', name });
+}
+
+document.getElementById('providerList').addEventListener('click', handleProviderContainerClick);
+document.getElementById('wbProviderList').addEventListener('click', handleProviderContainerClick);
+
+document.getElementById('providerFilterSegment').addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn[data-filter]');
+  if (!btn) return;
+  providerFilter = btn.dataset.filter;
+  renderProvidersPage();
+});
+
+// Workbench controls
+document.getElementById('wbModeSegment').addEventListener('click', (e) => {
+  const btn = e.target.closest('.seg-btn[data-wb-mode]');
+  if (!btn) return;
+  const mode = btn.dataset.wbMode;
+  savePrefs({ default_dry_run: mode === 'dry' });
+});
+document.getElementById('wbVoiceLink').addEventListener('click', () => setPage('voice'));
+document.getElementById('btnWbProbeActive').addEventListener('click', () => {
+  if (state && state.active_provider) triggerProbe(state.active_provider);
+});
+document.getElementById('btnWbAddProvider').addEventListener('click', () => openDrawer(null));
+document.getElementById('btnAllSessions').addEventListener('click', () => setPage('sessions'));
+
+// Voice Recognition
+function renderVoice() {
+  const v = state.voice;
+  if (!v) return;
+
+  document.querySelectorAll('#voiceEngineSegment .seg-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.voiceEngine === v.engine);
+  });
+  document.querySelectorAll('#voiceModeSegment .seg-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.voiceMode === v.mode);
+  });
+  document.getElementById('voiceLangSelect').value = v.language || 'auto';
+
+  const headline = document.getElementById('voiceActiveHeadline');
+  const statusPill = document.getElementById('voiceStatusPill');
+  const desc = document.getElementById('voiceActiveDesc');
+
+  if (v.engine === 'disabled') {
+    headline.textContent = t('voiceOffTitle');
+    statusPill.innerHTML = `<span class="dot"></span>${esc(t('voiceDisabled'))}`;
+    desc.textContent = t('voiceOffDesc');
+  } else if (v.engine === 'model' && v.active_provider) {
+    const activeVp = (v.providers || []).find(p => p.name === v.active_provider);
+    headline.textContent = activeVp ? `${activeVp.name} · ${activeVp.model_id}` : v.active_provider;
+    const ready = !activeVp || activeVp.key_ready;
+    statusPill.innerHTML = `<span class="dot ${ready ? 'ok' : 'warn'}"></span>${esc(ready ? t('voiceReady') : t('keyMissing'))}`;
+    desc.textContent = t('voiceModelActiveDesc');
+  } else {
+    headline.textContent = t('voiceSysTitle');
+    statusPill.innerHTML = `<span class="dot ok"></span>${esc(v.system_speech_summary || t('voiceReady'))}`;
+    desc.textContent = t('voiceSysDesc');
+  }
+
+  const micSel = document.getElementById('voiceMicSelect');
+  const micOpts = [`<option value="">${esc(t('micDefault'))}</option>`]
+    .concat((v.microphones || []).map(m => `<option value="${esc(m)}">${esc(m)}</option>`));
+  micSel.innerHTML = micOpts.join('');
+  micSel.value = v.microphone || '';
+
+  const btnMic = document.getElementById('btnTestMic');
+  btnMic.disabled = testingMic;
+  btnMic.innerHTML = testingMic ? `<span class="spinner"></span> ${esc(t('testingMic'))}` : esc(t('testMic'));
+
+  const listEl = document.getElementById('voiceProviderList');
+  if (!v.providers || v.providers.length === 0) {
+    listEl.innerHTML = `<div class="empty-state">
+      <h3>${esc(t('voiceEmptyTitle'))}</h3>
+      <p>${esc(t('voiceEmptyDesc'))}</p>
+      <button class="btn btn-primary btn-sm" type="button" data-voice-action="open-add">+ ${esc(t('addVoiceModel'))}</button>
+    </div>`;
+    return;
+  }
+
+  listEl.innerHTML = v.providers.map((vp, idx) => {
+    const isUsing = v.engine === 'model' && vp.is_active;
+    const probing = voiceProbingSet.has(vp.name);
+    const pr = voiceProbeCache[vp.name];
+    let probeTags = '';
+    if (pr && pr.ok) {
+      probeTags += `<span class="pill num"><span class="dot ok"></span>${pr.latency_ms} ms</span>`;
+      if (pr.detected_protocol) probeTags += `<span class="pill">${esc(pr.detected_protocol)}</span>`;
+    } else if (vp.detected_protocol) {
+      probeTags += `<span class="pill">${esc(vp.detected_protocol)}</span>`;
+    } else if (pr && !pr.ok) {
+      probeTags += `<span class="pill"><span class="dot danger"></span>Probe ✕</span>`;
+    }
+
+    const keyDot = vp.key_ready ? 'ok' : 'warn';
+    const keyLabel = vp.is_local ? t('keyLocal') : (vp.key_ready ? t('keyReady') : t('keyMissing'));
+    const menuId = `more-voice-${idx}`;
+
+    return `
+      <div class="provider-row ${isUsing ? 'is-active' : ''}">
+        <div class="provider-left">
+          <div class="proto-icon-box" aria-hidden="true">${protocolIconSvg(vp.protocol, vp.name)}</div>
+          <div class="provider-info">
+            <div class="provider-top">
+              <span class="provider-name">${esc(vp.name)}</span>
+              ${isUsing ? `<span class="pill">${esc(t('activeBadge'))}</span>` : ''}
+              <span class="pill">${esc(vp.protocol)}</span>
+              <span class="pill"><span class="dot ${keyDot}"></span>${esc(keyLabel)}</span>
+              ${probeTags}
+            </div>
+            <div class="provider-sub">${esc(vp.model_id)} · ${esc(vp.detected_endpoint || vp.base_url)}</div>
+          </div>
+        </div>
+        <div class="provider-actions">
+          <button class="icon-ghost-btn" type="button" ${probing ? 'disabled' : ''} data-voice-action="probe" data-name="${esc(vp.name)}" title="${esc(probing ? t('probing') : t('probe'))}">
+            ${probing ? '<span class="spinner"></span>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>'}
+          </button>
+          <button class="icon-ghost-btn" type="button" data-voice-action="edit" data-name="${esc(vp.name)}" title="${esc(t('edit'))}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z"/></svg>
+          </button>
+          <div class="more-wrap">
+            <button class="icon-ghost-btn" type="button" data-more-toggle="${menuId}" title="${esc(t('more'))}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+            </button>
+            <div class="more-menu" id="${menuId}">
+              ${isUsing ? '' : `<button class="more-item" type="button" data-voice-action="activate" data-name="${esc(vp.name)}">${esc(t('useVoiceModel'))}</button>`}
+              <button class="more-item" type="button" data-voice-action="probe" data-name="${esc(vp.name)}">${esc(t('probe'))}</button>
+              <button class="more-item" type="button" data-voice-action="edit" data-name="${esc(vp.name)}">${esc(t('edit'))}</button>
+              <button class="more-item danger" type="button" data-voice-action="delete" data-name="${esc(vp.name)}">${esc(t('del'))}</button>
+            </div>
+          </div>
+          <button class="switch ${isUsing ? 'on' : ''}" type="button" data-voice-action="activate" data-name="${esc(vp.name)}" aria-label="${esc(t('useVoiceModel'))}" title="${esc(isUsing ? t('activeBadge') : t('useVoiceModel'))}"></button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+document.getElementById('voiceProviderList').addEventListener('click', (e) => {
+  const moreToggle = e.target.closest('[data-more-toggle]');
+  if (moreToggle) {
+    e.stopPropagation();
+    const id = moreToggle.dataset.moreToggle;
+    const menu = document.getElementById(id);
+    const wasOpen = menu && menu.classList.contains('open');
+    closeMoreMenus();
+    if (menu && !wasOpen) menu.classList.add('open');
+    return;
+  }
+  const btn = e.target.closest('[data-voice-action]');
+  if (!btn) return;
+  closeMoreMenus();
+  const action = btn.dataset.voiceAction;
+  const name = btn.dataset.name;
+  if (action === 'open-add') { openVoiceDrawer(null); return; }
+  if (!name) return;
+  if (action === 'activate') post({ type: 'set_active_voice_provider', name });
+  else if (action === 'probe') {
+    voiceProbingSet.add(name);
+    renderVoice();
+    post({ type: 'probe_voice_provider', name });
+  }
+  else if (action === 'edit') openVoiceDrawer(name);
+  else if (action === 'delete') post({ type: 'delete_voice_provider', name });
+});
+
+document.getElementById('btnAddVoiceModelInline').addEventListener('click', () => openVoiceDrawer(null));
+
+document.querySelectorAll('#voiceEngineSegment .seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const eng = btn.dataset.voiceEngine;
+    if (eng === 'model' && state && state.voice && (!state.voice.providers || state.voice.providers.length === 0)) {
+      openVoiceDrawer(null);
+      return;
+    }
+    post({ type: 'save_voice_settings', engine: eng });
+  });
+});
+
+document.querySelectorAll('#voiceModeSegment .seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => post({ type: 'save_voice_settings', mode: btn.dataset.voiceMode }));
+});
+
+document.getElementById('voiceLangSelect').addEventListener('change', (e) => {
+  post({ type: 'save_voice_settings', language: e.target.value });
+});
+
+document.getElementById('voiceMicSelect').addEventListener('change', (e) => {
+  post({ type: 'save_voice_settings', microphone: e.target.value });
+});
+
+document.getElementById('btnTestMic').addEventListener('click', () => {
+  testingMic = true;
+  renderVoice();
+  post({ type: 'test_microphone' });
+});
+
+function renderSkills() {
+  const el = document.getElementById('skillsContainer');
+  if (!state.skills || state.skills.length === 0) {
+    el.innerHTML = `<div class="empty-state">
+      <h3>${esc(t('emptySkillsTitle'))}</h3>
+      <p>${esc(t('emptySkillsDesc'))}</p>
+      <button class="btn btn-primary btn-sm" type="button" data-open-skills="1">${esc(t('openSkillsDir'))}</button>
+    </div>`;
+    return;
+  }
+  el.innerHTML = `<div class="skill-grid">${state.skills.map(sk => `
+    <div class="skill-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+        <strong>${esc(sk.name)}</strong>
+        ${sk.require_confirmation ? `<span class="pill"><span class="dot warn"></span>${esc(t('skillConfirm'))}</span>` : `<span class="pill">${esc(sk.id)}</span>`}
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">${esc(sk.description)}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:5px;">
+        ${(sk.triggers || []).map(tr => `<code class="mono">${esc(tr)}</code>`).join('')}
+      </div>
+      <ol class="skill-steps">${(sk.steps || []).map(st => `<li>${esc(st)}</li>`).join('')}</ol>
+    </div>
+  `).join('')}</div>`;
+}
+
+document.getElementById('skillsContainer').addEventListener('click', (e) => {
+  if (e.target.closest('[data-open-skills]')) post({ type: 'open_dir', target: 'skills' });
+});
+
+function renderPolicy() {
+  if (policyDirty || !state.policy) return;
+  document.getElementById('polDenied').value = (state.policy.denied_processes || []).join('\n');
+  document.getElementById('polKeywords').value = (state.policy.confirm_title_keywords || []).join('\n');
+  document.getElementById('polTools').value = (state.policy.confirm_tool_patterns || []).join('\n');
+  document.getElementById('polMaxSteps').value = state.policy.max_steps_per_task ?? 30;
+  document.getElementById('polMaxCost').value = state.policy.max_session_cost_usd ?? 2.0;
+}
+
+function renderSessions() {
+  const tbody = document.getElementById('sessionsBody');
+  if (!state.sessions || state.sessions.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:26px;">${esc(t('emptySessions'))}</td></tr>`;
+  } else {
+    tbody.innerHTML = state.sessions.map(s => `
+      <tr>
+        <td class="num" style="white-space:nowrap;color:var(--muted);">${esc(s.created_at)}</td>
+        <td>${esc(s.instruction)}</td>
+        <td><span class="pill"><span class="dot ${stateDotClass(s.final_state)}"></span>${esc(s.final_state)}</span></td>
+        <td class="num">${s.steps_taken}</td>
+        <td class="num">$${s.total_cost_usd.toFixed(4)}</td>
+      </tr>
+    `).join('');
+  }
+}
+
+function renderAudit(todayCost) {
+  document.getElementById('usageTodayVal').textContent = `$${todayCost.toFixed(4)}`;
+  document.getElementById('usageTotalVal').textContent = `$${(state.total_cost_usd || 0).toFixed(4)}`;
+  document.getElementById('usageSessionsVal').textContent = String((state.sessions || []).length);
+  document.getElementById('usageAuditVal').textContent = String((state.audit_events || []).length);
+
+  const auditEl = document.getElementById('auditList');
+  if (!state.audit_events || state.audit_events.length === 0) {
+    auditEl.innerHTML = `<div class="empty-state" style="padding:24px;"><p style="margin:0;">${esc(t('emptyAudit'))}</p></div>`;
+  } else {
+    auditEl.innerHTML = state.audit_events.map(ev => `
+      <div class="tl-item">
+        <span class="tl-time">${esc(ev.timestamp)}</span>
+        <span class="pill"><span class="dot ${stateDotClass(ev.category)}"></span>${esc(ev.category)}</span>
+        <span style="flex:1;font-size:12.5px;">${esc(ev.summary)}</span>
+      </div>
+    `).join('');
+  }
+}
+
+function triggerProbe(name) {
+  probingSet.add(name);
+  if (state) {
+    renderProviderRows(state.providers, document.getElementById('wbProviderList'), 'wb');
+    renderProvidersPage();
+  }
+  post({ type: 'probe_provider', name });
+}
+
+// Drawers
+function closeAllDrawers() {
+  document.getElementById('providerDrawer').classList.remove('open');
+  document.getElementById('voiceDrawer').classList.remove('open');
+  document.getElementById('drawerBackdrop').classList.remove('open');
+}
+
+function openDrawer(editName) {
+  closeAllDrawers();
+  const existing = editName && state ? state.providers.find(p => p.name === editName) : null;
+  document.getElementById('drawerTitle').textContent = existing ? t('drawerEditTitle') : t('drawerAddTitle');
+  document.getElementById('fName').value = existing ? existing.name : '';
+  document.getElementById('fProto').value = existing ? existing.protocol : 'openai_chat';
+  document.getElementById('fUrl').value = existing ? existing.base_url : '';
+  document.getElementById('fModel').value = existing ? existing.model_id : '';
+  document.getElementById('fKeyName').value = existing ? existing.key_name : '';
+  document.getElementById('fApiKey').value = '';
+  document.getElementById('providerDrawer').classList.add('open');
+  document.getElementById('drawerBackdrop').classList.add('open');
+}
+
+function openVoiceDrawer(editName) {
+  closeAllDrawers();
+  const list = (state && state.voice && state.voice.providers) || [];
+  const existing = editName ? list.find(p => p.name === editName) : null;
+  document.getElementById('voiceDrawerTitle').textContent = existing ? t('voiceDrawerEditTitle') : t('voiceDrawerAddTitle');
+  document.getElementById('vName').value = existing ? existing.name : '';
+  document.getElementById('vProto').value = existing ? existing.protocol : 'auto';
+  document.getElementById('vUrl').value = existing ? existing.base_url : '';
+  document.getElementById('vModel').value = existing ? existing.model_id : '';
+  document.getElementById('vKeyName').value = existing ? existing.key_name : '';
+  document.getElementById('vApiKey').value = '';
+  document.getElementById('voiceDrawer').classList.add('open');
+  document.getElementById('drawerBackdrop').classList.add('open');
+}
+
+document.getElementById('btnCloseDrawer').addEventListener('click', closeAllDrawers);
+document.getElementById('btnCancelDrawer').addEventListener('click', closeAllDrawers);
+document.getElementById('btnCloseVoiceDrawer').addEventListener('click', closeAllDrawers);
+document.getElementById('btnCancelVoiceDrawer').addEventListener('click', closeAllDrawers);
+document.getElementById('drawerBackdrop').addEventListener('click', closeAllDrawers);
+
+document.querySelectorAll('[data-preset]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const p = PRESETS[btn.dataset.preset];
+    if (!p) return;
+    document.getElementById('fName').value = p.name;
+    document.getElementById('fProto').value = p.protocol;
+    document.getElementById('fUrl').value = p.base_url;
+    document.getElementById('fModel').value = p.model_id;
+    document.getElementById('fKeyName').value = p.key_name;
+  });
+});
+
+document.querySelectorAll('[data-voice-preset]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const p = VOICE_PRESETS[btn.dataset.voicePreset];
+    if (!p) return;
+    document.getElementById('vName').value = p.name;
+    document.getElementById('vProto').value = p.protocol;
+    document.getElementById('vUrl').value = p.base_url;
+    document.getElementById('vModel').value = p.model_id;
+    document.getElementById('vKeyName').value = p.key_name;
+  });
+});
+
+document.getElementById('btnSubmitProvider').addEventListener('click', () => {
+  post({
+    type: 'save_provider',
+    name: document.getElementById('fName').value,
+    protocol: document.getElementById('fProto').value,
+    base_url: document.getElementById('fUrl').value,
+    model_id: document.getElementById('fModel').value,
+    key_name: document.getElementById('fKeyName').value,
+    api_key: document.getElementById('fApiKey').value
+  });
+  closeAllDrawers();
+});
+
+document.getElementById('btnSubmitVoiceProvider').addEventListener('click', () => {
+  post({
+    type: 'save_voice_provider',
+    name: document.getElementById('vName').value,
+    protocol: document.getElementById('vProto').value,
+    base_url: document.getElementById('vUrl').value,
+    model_id: document.getElementById('vModel').value,
+    key_name: document.getElementById('vKeyName').value,
+    api_key: document.getElementById('vApiKey').value
+  });
+  closeAllDrawers();
+});
+
+// Settings helpers
+function savePrefs(patch) {
+  post({ type: 'save_preferences', ...patch });
+}
+
+document.getElementById('setLang').addEventListener('change', (e) => savePrefs({ language: e.target.value }));
+
+document.querySelectorAll('#themeSegment .seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => savePrefs({ theme: btn.dataset.themePref }));
+});
+
+document.getElementById('setDryRun').addEventListener('click', () => {
+  if (state) savePrefs({ default_dry_run: !state.default_dry_run });
+});
+
+const jpegInput = document.getElementById('setJpeg');
+jpegInput.addEventListener('input', () => {
+  document.getElementById('setJpegVal').textContent = jpegInput.value;
+});
+jpegInput.addEventListener('change', () => {
+  savePrefs({ jpeg_quality: parseInt(jpegInput.value, 10) });
+});
+
+document.getElementById('btnResetBall').addEventListener('click', () => post({ type: 'reset_ball_position' }));
+document.getElementById('btnOpenDataDir').addEventListener('click', () => post({ type: 'open_dir', target: 'data' }));
+document.getElementById('btnOpenLogDir').addEventListener('click', () => post({ type: 'open_dir', target: 'logs' }));
+
+// Policy form
+['polDenied', 'polKeywords', 'polTools', 'polMaxSteps', 'polMaxCost'].forEach(id => {
+  document.getElementById(id).addEventListener('input', () => { policyDirty = true; });
+});
+
+function splitList(raw) {
+  return raw.split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean);
+}
+
+document.getElementById('btnSavePolicy').addEventListener('click', () => {
+  policyDirty = false;
+  const maxSteps = Math.max(1, parseInt(document.getElementById('polMaxSteps').value, 10) || 30);
+  const rawCost = parseFloat(document.getElementById('polMaxCost').value);
+  post({
+    type: 'save_policy',
+    denied_processes: splitList(document.getElementById('polDenied').value),
+    confirm_title_keywords: splitList(document.getElementById('polKeywords').value),
+    confirm_tool_patterns: splitList(document.getElementById('polTools').value),
+    max_steps_per_task: maxSteps,
+    max_session_cost_usd: Number.isFinite(rawCost) && rawCost > 0 ? rawCost : null
+  });
+});
+
+// Bidirectional WebView2 message receiver
+if (window.chrome && window.chrome.webview) {
+  window.chrome.webview.addEventListener('message', (ev) => {
+    const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+    if (!msg) return;
+    if (msg.type === 'state_sync') {
+      state = msg;
+      renderAll();
+    } else if (msg.type === 'window_state') {
+      updateWindowMaxIcon(msg.maximized);
+    } else if (msg.type === 'toast') {
+      showToast(msg.level, msg.message);
+    } else if (msg.type === 'probe_result') {
+      probingSet.delete(msg.name);
+      probeCache[msg.name] = msg;
+      if (state) {
+        renderProviderRows(state.providers, document.getElementById('wbProviderList'), 'wb');
+        renderProvidersPage();
+      }
+      showToast(msg.ok ? 'success' : 'error', msg.summary);
+    } else if (msg.type === 'voice_probe_result') {
+      voiceProbingSet.delete(msg.name);
+      voiceProbeCache[msg.name] = msg;
+      renderVoice();
+      showToast(msg.ok ? 'success' : 'error', msg.summary);
+      if (msg.ok) post({ type: 'refresh' });
+    } else if (msg.type === 'mic_test_result') {
+      testingMic = false;
+      const fb = document.getElementById('micTestFeedback');
+      if (fb) fb.textContent = msg.summary;
+      renderVoice();
+      showToast(msg.ok ? 'success' : 'warn', msg.summary);
+    }
+  });
+}
+
+post({ type: 'ready' });
+</script>
+</body>
+</html>
