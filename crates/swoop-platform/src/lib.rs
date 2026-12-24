@@ -3,6 +3,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub mod local_tools;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod pointer_lease;
@@ -11,6 +12,7 @@ pub mod win;
 
 #[cfg(target_os = "linux")]
 pub use linux::LinuxPlatform;
+pub use local_tools::{DesktopWindowProvider, UiaControlProvider, register_platform_tools};
 #[cfg(target_os = "macos")]
 pub use macos::MacOsPlatform;
 pub use pointer_lease::{MoveVerdict, PointerLease};
@@ -23,16 +25,60 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use swoop_tools::AgentAction;
 use swoop_vision::{
-    DisplayInfo, FrameFormat, NormalizedPoint, ScreenFrame, ScreenRect, WindowRegion,
+    DisplayInfo, FrameFormat, NormalizedPoint, PhysicalPoint, ScreenFrame, ScreenRect, WindowRegion,
 };
 
+/// Compact summary of an interactive accessible UI control discovered via UIA/Accessibility.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct UiControlInfo {
+    pub name: String,
+    pub control_type: String,
+    pub center_x: i32,
+    pub center_y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Compact summary of a localized transient popup/toast captured in the last 20 seconds.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TransientPopupInfo {
+    pub seconds_ago: f32,
+    pub bounds: ScreenRect,
+    pub changed_pct: f32,
+}
+
 /// Information about the currently active foreground OS window.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ForegroundWindow {
     pub process_name: Option<String>,
     pub title: Option<String>,
     /// True when the foreground window runs with elevated (Administrator) privileges.
     pub is_elevated: bool,
+}
+
+/// Native identities stay local. A changing caret is useful for verification
+/// but is not a change of the keyboard recipient.
+#[derive(Debug, Clone, Default)]
+pub struct InputTarget {
+    pub window: ForegroundWindow,
+    pub window_id: Option<isize>,
+    pub focus_id: Option<isize>,
+    pub caret: Option<PhysicalPoint>,
+}
+
+impl InputTarget {
+    pub fn same_window(&self, other: &Self) -> bool {
+        self.window_id == other.window_id
+            && self.window.process_name == other.window.process_name
+            && self.window.is_elevated == other.window.is_elevated
+            && (self.window_id.is_some() || self.window.title == other.window.title)
+    }
+
+    pub fn same_recipient(&self, other: &Self) -> bool {
+        self.window == other.window
+            && self.window_id == other.window_id
+            && self.focus_id == other.focus_id
+    }
 }
 
 /// Unified platform backend trait implemented per OS and by offline mocks.
@@ -42,6 +88,36 @@ pub trait PlatformBackend: Send + Sync {
     async fn capture_primary(&self) -> Result<ScreenFrame>;
     fn foreground_window(&self) -> Result<ForegroundWindow>;
     async fn execute_action(&self, action: &AgentAction, dry_run: bool) -> Result<()>;
+
+    fn input_target(&self) -> Result<InputTarget> {
+        Ok(InputTarget {
+            window: self.foreground_window()?,
+            ..Default::default()
+        })
+    }
+
+    /// Backends with delayed input must repeat this guard just before injecting.
+    async fn execute_checked(
+        &self,
+        action: &AgentAction,
+        target: &InputTarget,
+        current: &(dyn Fn() -> bool + Send + Sync),
+    ) -> Result<()> {
+        anyhow::ensure!(
+            current() && target.same_recipient(&self.input_target()?),
+            "Input target changed"
+        );
+        self.execute_action(action, false).await
+    }
+
+    fn app_is_focused(&self, app: &str, fg: &ForegroundWindow) -> bool {
+        let query = app.trim().to_lowercase();
+        !query.is_empty()
+            && [fg.process_name.as_ref(), fg.title.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|s| s.to_lowercase().contains(&query))
+    }
 
     /// Enumerate visible top-level windows so pre-upload privacy masking can black out sensitive apps.
     fn list_visible_windows(&self) -> Result<Vec<WindowRegion>> {
@@ -53,10 +129,42 @@ pub trait PlatformBackend: Send + Sync {
         None
     }
 
+    /// Enumerate compact interactive controls in the foreground window (UIA / Accessibility).
+    fn list_foreground_controls(
+        &self,
+        _max_items: usize,
+        _filter: Option<&str>,
+    ) -> Vec<UiControlInfo> {
+        Vec::new()
+    }
+
+    /// Return localized transient screen changes (e.g. brief toasts/notifications) from the last 20s.
+    fn recent_transient_popups(&self, _window_secs: u64) -> Vec<TransientPopupInfo> {
+        Vec::new()
+    }
+
     /// Returns true if the hardware emergency stop (double-Esc or Stop button) was triggered.
     fn is_cancelled(&self) -> bool {
         false
     }
+
+    /// Optional async notification fired immediately when hardware cancel is triggered.
+    fn cancel_notify(&self) -> Option<Arc<tokio::sync::Notify>> {
+        None
+    }
+
+    /// Capture a fresh frame, optionally reusing a very recent cached frame (if supported).
+    async fn capture_primary_cached(&self, _max_age_ms: u64) -> Result<ScreenFrame> {
+        self.capture_primary().await
+    }
+
+    /// Invalidate any cached frame (called after executing a state-mutating action).
+    fn invalidate_frame_cache(&self) {}
+
+    /// Hint whether an active agent task is currently observing the desktop.
+    /// Backends with background frame caches should park completely when idle (`false`)
+    /// and run efficient low-latency capture only while active (`true`).
+    fn set_active_capture(&self, _active: bool) {}
 
     /// Clear any latched emergency cancellation before starting a new task.
     fn reset_cancel(&self) {}

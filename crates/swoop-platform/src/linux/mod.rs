@@ -219,6 +219,12 @@ impl PlatformBackend for LinuxPlatform {
                 point,
                 button,
                 double,
+            }
+            | AgentAction::ZoomClick {
+                point,
+                button,
+                double,
+                ..
             } => {
                 let pt = primary.to_physical(*point);
                 let btn = match button {
@@ -292,9 +298,19 @@ impl PlatformBackend for LinuxPlatform {
                 std::thread::sleep(Duration::from_millis((*millis).min(30_000)));
                 Ok(())
             }
+            AgentAction::Move { point } => {
+                let pt = primary.to_physical(*point);
+                let _ = Command::new("xdotool")
+                    .args(["mousemove", &pt.x.to_string(), &pt.y.to_string()])
+                    .status();
+                Ok(())
+            }
             AgentAction::Annotate { .. }
             | AgentAction::LookCloser
             | AgentAction::InvokeTool { .. }
+            | AgentAction::TakeNote { .. }
+            | AgentAction::Remember { .. }
+            | AgentAction::Blocked { .. }
             | AgentAction::Finish { .. } => Ok(()),
         }
     }

@@ -151,6 +151,12 @@ impl PlatformBackend for MacOsPlatform {
                 point,
                 button,
                 double,
+            }
+            | AgentAction::ZoomClick {
+                point,
+                button,
+                double,
+                ..
             } => {
                 let pt = primary.to_physical(*point);
                 let cmd = match (button, *double) {
@@ -207,11 +213,21 @@ impl PlatformBackend for MacOsPlatform {
                 std::thread::sleep(Duration::from_millis((*millis).min(30_000)));
                 Ok(())
             }
+            AgentAction::Move { point } => {
+                let pt = primary.to_physical(*point);
+                let _ = Command::new("cliclick")
+                    .arg(format!("m:{},{}", pt.x, pt.y))
+                    .status();
+                Ok(())
+            }
             AgentAction::Drag { .. }
             | AgentAction::Scroll { .. }
             | AgentAction::Annotate { .. }
             | AgentAction::LookCloser
             | AgentAction::InvokeTool { .. }
+            | AgentAction::TakeNote { .. }
+            | AgentAction::Remember { .. }
+            | AgentAction::Blocked { .. }
             | AgentAction::Finish { .. } => Ok(()),
         }
     }
