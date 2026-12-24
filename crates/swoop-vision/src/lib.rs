@@ -12,7 +12,7 @@ pub use encoding::{EncodedImage, ImageBudget, encode_bgra_to_jpeg};
 pub use mask::{MaskReport, PrivacyMaskConfig, WindowRegion, apply_privacy_masks};
 pub use ring_buffer::{FrameRingBuffer, TransientChange};
 pub use tracker::{AnnotationTracker, TrackUpdate};
-pub use verify::{PatchSnapshot, VerificationOutcome};
+pub use verify::{PatchSnapshot, VerificationOutcome, draw_miss_cross};
 pub use zoom::PrecisionCrop;
 
 use anyhow::Result;
@@ -138,37 +138,67 @@ impl ScreenFrame {
     }
 }
 
-/// Fast strided pixel-difference ratio (`0.0` = identical, `1.0` = completely different)
-/// between two RawBgra frames of matching dimensions. Runs in <0.5ms on 2K/4K screens.
-pub fn frame_diff_ratio(a: &ScreenFrame, b: &ScreenFrame) -> f32 {
-    if a.format != FrameFormat::RawBgra
-        || b.format != FrameFormat::RawBgra
-        || a.width != b.width
-        || a.height != b.height
-        || a.bytes.len() != b.bytes.len()
-        || a.bytes.is_empty()
-    {
-        return 1.0;
+/// Return no evidence for invalid frames or different displays. Stagger the first
+/// column on each row, so thin vertical features cannot fall between every sample.
+pub fn frame_difference(a: &ScreenFrame, b: &ScreenFrame) -> Option<f32> {
+    if !a.is_raw() || !b.is_raw() || !a.same_geometry(b) {
+        return None;
     }
-    // Sample every 16th pixel (stride 64 bytes) for sub-millisecond screen-change detection.
-    let mut changed = 0u64;
-    let mut total = 0u64;
-    let mut i = 0usize;
-    let len = a.bytes.len();
-    while i + 3 < len {
-        let db = a.bytes[i].abs_diff(b.bytes[i]) as u16;
-        let dg = a.bytes[i + 1].abs_diff(b.bytes[i + 1]) as u16;
-        let dr = a.bytes[i + 2].abs_diff(b.bytes[i + 2]) as u16;
-        if db + dg + dr > 24 {
-            changed += 1;
+    let width = a.width as usize;
+    let mut changed = 0usize;
+    let mut total = 0usize;
+    for y in 0..a.height as usize {
+        let start = (y * 7 % 16) % width;
+        for x in (start..width).step_by(16) {
+            let i = (y * width + x) * 4;
+            let d = (0..3)
+                .map(|ch| u16::from(a.bytes[i + ch].abs_diff(b.bytes[i + ch])))
+                .sum::<u16>();
+            changed += usize::from(d > 24);
+            total += 1;
         }
-        total += 1;
-        i += 64;
     }
-    if total == 0 {
-        0.0
-    } else {
-        changed as f32 / total as f32
+    Some(changed as f32 / total as f32)
+}
+
+/// Compatibility helper. Only use frame_difference for deciding whether an effect is visible.
+pub fn frame_diff_ratio(a: &ScreenFrame, b: &ScreenFrame) -> f32 {
+    frame_difference(a, b).unwrap_or_default()
+}
+
+impl ScreenFrame {
+    /// Native Linux and macOS backends supply PNG. Normalize once before masking,
+    /// comparison and model scaling. Empty frames are reserved for offline mocks.
+    pub fn into_comparable(mut self) -> Result<Self> {
+        if self.format == FrameFormat::Png && !self.bytes.is_empty() {
+            let decoded =
+                image::load_from_memory_with_format(&self.bytes, image::ImageFormat::Png)?
+                    .into_rgba8();
+            (self.width, self.height) = decoded.dimensions();
+            self.bytes = decoded.into_raw();
+            for px in self.bytes.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            self.format = FrameFormat::RawBgra;
+        }
+        if !self.bytes.is_empty() && !self.is_raw() {
+            anyhow::bail!("Unusable desktop frame");
+        }
+        Ok(self)
+    }
+
+    pub fn same_geometry(&self, other: &Self) -> bool {
+        self.display == other.display && self.width == other.width && self.height == other.height
+    }
+
+    pub(crate) fn is_raw(&self) -> bool {
+        self.format == FrameFormat::RawBgra
+            && self.width > 0
+            && self.height > 0
+            && (self.width as usize)
+                .checked_mul(self.height as usize)
+                .and_then(|n| n.checked_mul(4))
+                == Some(self.bytes.len())
     }
 }
 

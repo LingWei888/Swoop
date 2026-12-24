@@ -135,7 +135,7 @@ pub fn encode_bgra_to_jpeg(
         let mut dst = Image::new(dst_w, dst_h, PixelType::U8x4);
         let mut resizer = Resizer::new();
         let options = ResizeOptions::new()
-            .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
+            .resize_alg(ResizeAlg::Convolution(FilterType::CatmullRom))
             .use_alpha(false);
         resizer
             .resize(&src, &mut dst, Some(&options))
