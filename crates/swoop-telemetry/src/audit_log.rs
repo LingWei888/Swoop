@@ -81,6 +81,52 @@ pub fn read_recent_audit_events(log_dir: impl AsRef<Path>, limit: usize) -> Vec<
     out
 }
 
+/// Read up to `limit` chronological [`AuditEvent`] records belonging to `session_id` across JSONL audit logs.
+pub fn read_session_audit_events(
+    log_dir: impl AsRef<Path>,
+    session_id: &str,
+    limit: usize,
+) -> Vec<AuditEvent> {
+    let Ok(target_uuid) = uuid::Uuid::parse_str(session_id.trim()) else {
+        return Vec::new();
+    };
+    let dir = log_dir.as_ref();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("audit-") && n.ends_with(".jsonl"))
+        })
+        .collect();
+    files.sort();
+
+    let mut out = Vec::new();
+    for path in files {
+        if out.len() >= limit {
+            break;
+        }
+        let Ok(raw) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in raw.lines() {
+            if out.len() >= limit {
+                break;
+            }
+            if let Ok(ev) = serde_json::from_str::<AuditEvent>(line)
+                && ev.session_id == target_uuid
+            {
+                out.push(ev);
+            }
+        }
+    }
+    out
+}
+
 /// Install a process-wide panic hook writing redacted JSONL crash entries to `crashes.jsonl`.
 pub fn install_crash_hook(log_dir: impl AsRef<Path>) {
     let crash_dir = log_dir.as_ref().to_path_buf();
@@ -135,6 +181,10 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert!(!loaded[0].summary.contains("sk-1234567890"));
         assert!(loaded[0].summary.contains("[REDACTED]"));
+
+        let by_session = read_session_audit_events(&tmp, &ev.session_id.to_string(), 10);
+        assert_eq!(by_session.len(), 1);
+        assert_eq!(by_session[0].session_id, ev.session_id);
 
         let _ = fs::remove_dir_all(&tmp);
     }

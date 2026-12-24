@@ -28,15 +28,31 @@ pub struct SwoopConfig {
     /// UI theme preference: `"system"`, `"light"`, `"dark"`.
     #[serde(default = "default_theme")]
     pub theme: String,
-    /// Default execution safety mode (`false` = live mouse/keyboard control, `true` = dry-run preview only).
+    /// Legacy dry-run preview field retained for TOML backwards compatibility.
     #[serde(default)]
     pub default_dry_run: bool,
-    /// Default teach / annotate-only mode.
+    /// Default teach / guide mode (draw persistent step highlights and wait for user click).
     #[serde(default)]
     pub default_teach_mode: bool,
+    /// Global push-to-talk key, such as `F8` or `F9`.
+    #[serde(default = "default_voice_hotkey")]
+    pub voice_hotkey: String,
+    /// Global double-press emergency stop key, such as `ESC` or `PAUSE`.
+    #[serde(default = "default_cancel_hotkey")]
+    pub cancel_hotkey: String,
+    /// Whether the first-run interactive setup tutorial has been completed or skipped.
+    #[serde(default)]
+    pub onboarding_completed: bool,
     /// JPEG compression quality (50..=95) for screenshots sent to vision models.
     #[serde(default = "default_jpeg_quality")]
     pub jpeg_quality: u8,
+    /// Optional UIA control-center coordinate snapping (off by default to avoid shifting visual clicks).
+    #[serde(default)]
+    pub enable_uia_snap: bool,
+    /// Optional built-in local tools (`filesystem`, `table`, `browser`, `desktop`, `uia`) exposed to the planner.
+    /// Off by default so pure GUI tasks stay focused on a lean visual toolset.
+    #[serde(default)]
+    pub enable_local_tools: bool,
     /// User-editable safety policy persisted in `config.toml`.
     #[serde(default)]
     pub policy: StoredPolicyConfig,
@@ -55,6 +71,13 @@ fn default_theme() -> String {
 
 fn default_jpeg_quality() -> u8 {
     82
+}
+
+fn default_voice_hotkey() -> String {
+    "F8".into()
+}
+fn default_cancel_hotkey() -> String {
+    "ESC".into()
 }
 
 /// Editable safety policy settings stored alongside `SwoopConfig`.
@@ -138,6 +161,12 @@ pub struct VoiceConfig {
     /// Selected microphone device name (empty string means system default microphone).
     #[serde(default)]
     pub microphone: String,
+    /// Send task-time screen snapshots to the selected OpenAI Realtime service.
+    #[serde(default)]
+    pub live_collaboration: bool,
+    /// Conversation model, separate from the push-to-talk transcription model.
+    #[serde(default = "default_live_model")]
+    pub live_model: String,
     /// Active voice model profile name when `engine == "model"` (empty by default).
     #[serde(default)]
     pub active_provider: String,
@@ -154,6 +183,10 @@ fn default_voice_mode() -> String {
     "push_to_talk".into()
 }
 
+fn default_live_model() -> String {
+    "gpt-realtime".into()
+}
+
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self {
@@ -161,6 +194,8 @@ impl Default for VoiceConfig {
             mode: default_voice_mode(),
             language: default_language(),
             microphone: String::new(),
+            live_collaboration: false,
+            live_model: default_live_model(),
             active_provider: String::new(),
             providers: Vec::new(),
         }
@@ -184,7 +219,7 @@ impl VoiceConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceProviderEntry {
     pub name: String,
-    /// Protocol family: `"auto"`, `"form"` (`/audio/transcriptions`), `"deepseek_asr"` (`/v1/tools/asr`), `"chat_audio"` (`/chat/completions` with `input_audio`).
+    /// Protocol family: batch ASR (`"auto"`, `"form"`, `"deepseek_asr"`, `"chat_audio"`) or realtime WebSocket ASR (`"openai_realtime"`, `"aliyun_realtime"`).
     #[serde(default = "default_voice_protocol")]
     pub protocol: String,
     pub base_url: String,
@@ -204,6 +239,16 @@ fn default_voice_protocol() -> String {
     "auto".into()
 }
 
+impl VoiceProviderEntry {
+    pub fn effective_protocol(&self) -> &str {
+        if self.protocol.eq_ignore_ascii_case("auto") {
+            self.detected_protocol.as_deref().unwrap_or(&self.protocol)
+        } else {
+            &self.protocol
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderEntry {
     pub name: String,
@@ -213,6 +258,9 @@ pub struct ProviderEntry {
     pub model_id: String,
     /// Vault key or environment variable name used to look up the API key.
     pub key_name: String,
+    /// Calibrated coordinate protocol (`"pixel"` or `"norm_1000"`). Auto-populated by probe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinate_space: Option<String>,
 }
 
 impl Default for SwoopConfig {
@@ -226,6 +274,7 @@ impl Default for SwoopConfig {
                     base_url: "https://api.openai.com/v1".into(),
                     model_id: "gpt-4.1".into(),
                     key_name: "OPENAI_API_KEY".into(),
+                    coordinate_space: None,
                 },
                 ProviderEntry {
                     name: "anthropic".into(),
@@ -233,6 +282,7 @@ impl Default for SwoopConfig {
                     base_url: "https://api.anthropic.com".into(),
                     model_id: "claude-sonnet-4-20250514".into(),
                     key_name: "ANTHROPIC_API_KEY".into(),
+                    coordinate_space: None,
                 },
                 ProviderEntry {
                     name: "deepseek".into(),
@@ -240,13 +290,19 @@ impl Default for SwoopConfig {
                     base_url: "https://api.deepseek.com/v1".into(),
                     model_id: "deepseek-chat".into(),
                     key_name: "DEEPSEEK_API_KEY".into(),
+                    coordinate_space: None,
                 },
             ],
             language: default_language(),
             theme: default_theme(),
             default_dry_run: false,
             default_teach_mode: false,
+            voice_hotkey: default_voice_hotkey(),
+            cancel_hotkey: default_cancel_hotkey(),
+            onboarding_completed: false,
             jpeg_quality: 82,
+            enable_uia_snap: false,
+            enable_local_tools: false,
             policy: StoredPolicyConfig::default(),
             voice: VoiceConfig::default(),
         }
@@ -311,9 +367,13 @@ key_name = "OPENAI_API_KEY"
         assert_eq!(cfg.language, "auto");
         assert_eq!(cfg.theme, "system");
         assert!(!cfg.default_teach_mode);
+        assert!(!cfg.onboarding_completed);
         assert_eq!(cfg.policy.max_steps_per_task, 30);
         assert_eq!(cfg.voice.engine, "system");
         assert!(cfg.voice.providers.is_empty());
         assert!(cfg.voice.active_provider.is_empty());
+        assert!(!cfg.enable_uia_snap);
+        assert!(!cfg.enable_local_tools);
+        assert_eq!(cfg.providers[0].coordinate_space, None);
     }
 }

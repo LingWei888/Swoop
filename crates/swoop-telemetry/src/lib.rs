@@ -3,7 +3,9 @@
 
 pub mod audit_log;
 
-pub use audit_log::{JsonlAuditWriter, install_crash_hook, read_recent_audit_events};
+pub use audit_log::{
+    JsonlAuditWriter, install_crash_hook, read_recent_audit_events, read_session_audit_events,
+};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -32,6 +34,8 @@ pub enum AuditCategory {
     SessionStarted,
     SessionEnded,
     ActionExecuted,
+    UiEffectObserved,
+    ActionEffectUnknown,
     PolicyBlocked,
     ConfirmationRequested,
     ConfirmationDecision,

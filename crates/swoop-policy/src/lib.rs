@@ -130,7 +130,44 @@ impl PolicyEngine {
 
     /// Evaluate whether a proposed action may execute immediately, needs confirmation, or is denied.
     pub fn evaluate(&self, action: &AgentAction, ctx: &ActionContext) -> PolicyDecision {
-        // MCP / CLI tool invocations are evaluated against tool-specific rules first.
+        // Check the live recipient even for actions mediated by a tool.
+        if let Some(proc_name) = &ctx.foreground_process {
+            let lower = proc_name.to_lowercase();
+            if self
+                .config
+                .denied_processes
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(&lower))
+            {
+                return PolicyDecision::Deny {
+                    reason: format!("Process '{proc_name}' is blocked by safety policy"),
+                };
+            }
+            if !self.config.allowed_processes.is_empty()
+                && !self
+                    .config
+                    .allowed_processes
+                    .iter()
+                    .any(|a| a.eq_ignore_ascii_case(&lower))
+            {
+                return PolicyDecision::Deny {
+                    reason: format!("Process '{proc_name}' is outside allowed process list"),
+                };
+            }
+        }
+
+        if let Some(title) = &ctx.foreground_title {
+            let lower = title.to_lowercase();
+            for kw in &self.config.confirm_title_keywords {
+                if lower.contains(&kw.to_lowercase()) {
+                    return PolicyDecision::RequireConfirmation {
+                        risk: RiskLevel::High,
+                        reason: format!("Foreground window matches sensitive keyword '{kw}'"),
+                    };
+                }
+            }
+        }
+
         if let AgentAction::InvokeTool {
             server,
             tool_name,
@@ -173,50 +210,27 @@ impl PolicyEngine {
             return PolicyDecision::Allow;
         }
 
-        if let Some(proc_name) = &ctx.foreground_process {
-            let lower = proc_name.to_lowercase();
-            if self
-                .config
-                .denied_processes
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(&lower))
-            {
-                return PolicyDecision::Deny {
-                    reason: format!("Process '{proc_name}' is blocked by safety policy"),
-                };
-            }
-            if !self.config.allowed_processes.is_empty()
-                && !self
-                    .config
-                    .allowed_processes
-                    .iter()
-                    .any(|a| a.eq_ignore_ascii_case(&lower))
-            {
-                return PolicyDecision::Deny {
-                    reason: format!("Process '{proc_name}' is outside allowed process list"),
-                };
-            }
-        }
-
-        if let Some(title) = &ctx.foreground_title {
-            let lower = title.to_lowercase();
-            for kw in &self.config.confirm_title_keywords {
-                if lower.contains(&kw.to_lowercase()) {
-                    return PolicyDecision::RequireConfirmation {
-                        risk: RiskLevel::High,
-                        reason: format!("Foreground window matches sensitive keyword '{kw}'"),
-                    };
-                }
-            }
-        }
-
         match action {
-            AgentAction::PressHotkey { keys }
-                if keys.iter().any(|k| k.eq_ignore_ascii_case("delete")) =>
-            {
-                PolicyDecision::RequireConfirmation {
-                    risk: RiskLevel::High,
-                    reason: "Destructive Delete hotkey requires confirmation".into(),
+            AgentAction::PressHotkey { keys } => {
+                let has_delete = keys
+                    .iter()
+                    .any(|k| k.eq_ignore_ascii_case("delete") || k.eq_ignore_ascii_case("del"));
+                let has_shift = keys.iter().any(|k| k.eq_ignore_ascii_case("shift"));
+                let in_file_manager = ctx
+                    .foreground_process
+                    .as_deref()
+                    .is_some_and(|p| p.eq_ignore_ascii_case("explorer.exe"));
+                if has_delete && (has_shift || in_file_manager) {
+                    PolicyDecision::RequireConfirmation {
+                        risk: RiskLevel::High,
+                        reason: if has_shift {
+                            "Permanent Shift+Delete hotkey requires confirmation".into()
+                        } else {
+                            "Deleting files in File Explorer requires confirmation".into()
+                        },
+                    }
+                } else {
+                    PolicyDecision::Allow
                 }
             }
             _ => PolicyDecision::Allow,
@@ -293,6 +307,39 @@ mod tests {
                 risk: RiskLevel::Critical,
                 ..
             }
+        ));
+    }
+
+    #[test]
+    fn allows_plain_delete_in_editors_but_guards_shift_delete_and_explorer() {
+        let engine = PolicyEngine::new(PolicyConfig::default());
+        let plain_del = AgentAction::PressHotkey {
+            keys: vec!["delete".into()],
+        };
+        let shift_del = AgentAction::PressHotkey {
+            keys: vec!["shift".into(), "delete".into()],
+        };
+
+        let editor_ctx = ActionContext {
+            foreground_process: Some("notepad.exe".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            engine.evaluate(&plain_del, &editor_ctx),
+            PolicyDecision::Allow
+        );
+        assert!(matches!(
+            engine.evaluate(&shift_del, &editor_ctx),
+            PolicyDecision::RequireConfirmation { .. }
+        ));
+
+        let explorer_ctx = ActionContext {
+            foreground_process: Some("explorer.exe".into()),
+            ..Default::default()
+        };
+        assert!(matches!(
+            engine.evaluate(&plain_del, &explorer_ctx),
+            PolicyDecision::RequireConfirmation { .. }
         ));
     }
 }
