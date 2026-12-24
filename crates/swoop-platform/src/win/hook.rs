@@ -13,12 +13,13 @@ use swoop_vision::PhysicalPoint;
 use tracing::{info, warn};
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
-use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_PAUSE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED,
     MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
     TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MBUTTONDOWN, WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN,
+    WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
+    WM_SYSKEYDOWN, WM_XBUTTONDOWN,
 };
 
 const DOUBLE_ESC_WINDOW_MS: u64 = 450;
@@ -26,8 +27,10 @@ const DOUBLE_ESC_WINDOW_MS: u64 = 450;
 /// Shared state updated directly by the low-level Win32 hook callbacks.
 pub struct HookState {
     pub cancelled: AtomicBool,
+    pub cancel_notify: Arc<tokio::sync::Notify>,
     pub last_user_input_ms: AtomicU64,
     last_esc_ms: AtomicU64,
+    cancel_vk: AtomicU32,
     pub lease: Arc<PointerLease>,
 }
 
@@ -35,8 +38,10 @@ impl Default for HookState {
     fn default() -> Self {
         Self {
             cancelled: AtomicBool::new(false),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
             last_user_input_ms: AtomicU64::new(0),
             last_esc_ms: AtomicU64::new(0),
+            cancel_vk: AtomicU32::new(VK_ESCAPE.0 as u32),
             lease: Arc::new(PointerLease::new()),
         }
     }
@@ -64,11 +69,12 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                 let now = now_epoch_ms();
                 state.last_user_input_ms.store(now, Ordering::Relaxed);
                 state.lease.on_physical_key();
-                if kb.vkCode == VK_ESCAPE.0 as u32 {
+                if kb.vkCode == state.cancel_vk.load(Ordering::Relaxed) {
                     let prev = state.last_esc_ms.swap(now, Ordering::Relaxed);
                     if prev != 0 && now.saturating_sub(prev) <= DOUBLE_ESC_WINDOW_MS {
                         state.cancelled.store(true, Ordering::SeqCst);
                         state.last_esc_ms.store(0, Ordering::Relaxed);
+                        state.cancel_notify.notify_waiters();
                         release_all_modifiers();
                         info!("hardware double-Esc kill switch triggered");
                     }
@@ -78,6 +84,19 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
     }
     // SAFETY: Pass event along to the next hook in the chain.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+/// Change the configured emergency stop key while the global hook is running.
+pub fn set_cancel_hotkey(name: &str) {
+    let vk = if name.eq_ignore_ascii_case("pause") {
+        VK_PAUSE.0 as u32
+    } else {
+        VK_ESCAPE.0 as u32
+    };
+    if let Some(state) = GLOBAL_HOOK_STATE.get() {
+        state.cancel_vk.store(vk, Ordering::Relaxed);
+        state.last_esc_ms.store(0, Ordering::Relaxed);
+    }
 }
 
 unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -102,7 +121,8 @@ unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPA
                         return LRESULT(1);
                     }
                 }
-                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL | WM_XBUTTONDOWN => {
                     state
                         .last_user_input_ms
                         .store(now_epoch_ms(), Ordering::Relaxed);
@@ -174,8 +194,16 @@ impl SafetyHookGuard {
         self.state.lease.clone()
     }
 
+    pub fn cancelled_flag(&self) -> Arc<HookState> {
+        self.state.clone()
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.state.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub fn cancel_notify(&self) -> Arc<tokio::sync::Notify> {
+        self.state.cancel_notify.clone()
     }
 
     pub fn reset_cancel(&self) {
@@ -184,6 +212,7 @@ impl SafetyHookGuard {
 
     pub fn trigger_cancel(&self) {
         self.state.cancelled.store(true, Ordering::SeqCst);
+        self.state.cancel_notify.notify_waiters();
         release_all_modifiers();
     }
 

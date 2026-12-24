@@ -2,12 +2,12 @@
 
 #![allow(unsafe_code)]
 
-use crate::ForegroundWindow;
+use crate::{ForegroundWindow, InputTarget};
 use anyhow::Result;
-use swoop_vision::{DisplayInfo, ScreenRect, WindowRegion};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, RECT};
+use swoop_vision::{DisplayInfo, PhysicalPoint, ScreenRect, WindowRegion};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
 };
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{
@@ -19,8 +19,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY,
+    EnumWindows, GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY,
 };
 use windows::core::{BOOL, PWSTR};
 
@@ -90,11 +90,19 @@ pub fn list_displays() -> Result<Vec<DisplayInfo>> {
 
 /// Inspect the currently active foreground window (title, process basename, and UIPI elevation).
 pub fn foreground_window() -> Result<ForegroundWindow> {
+    Ok(input_target()?.window)
+}
+
+pub fn input_target() -> Result<InputTarget> {
     // SAFETY: Standard Win32 foreground window inspection.
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd == HWND::default() {
-            return Ok(ForegroundWindow::default());
+            return Ok(InputTarget {
+                window_id: Some(0),
+                focus_id: Some(0),
+                ..Default::default()
+            });
         }
 
         let mut title_buf = [0u16; 512];
@@ -106,7 +114,7 @@ pub fn foreground_window() -> Result<ForegroundWindow> {
         };
 
         let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let thread = GetWindowThreadProcessId(hwnd, Some(&mut pid));
         let process_name = if pid != 0 {
             query_process_basename(pid)
         } else {
@@ -114,10 +122,36 @@ pub fn foreground_window() -> Result<ForegroundWindow> {
         };
         let is_elevated = pid != 0 && is_process_elevated(pid);
 
-        Ok(ForegroundWindow {
-            process_name,
-            title,
-            is_elevated,
+        let mut info = GUITHREADINFO {
+            cbSize: size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        let available = thread != 0 && GetGUIThreadInfo(thread, &mut info).is_ok();
+        let mut pt = POINT {
+            x: info.rcCaret.left,
+            y: info.rcCaret.top,
+        };
+        let caret = (available
+            && !info.hwndCaret.0.is_null()
+            && ClientToScreen(info.hwndCaret, &mut pt).as_bool())
+        .then_some(PhysicalPoint { x: pt.x, y: pt.y });
+        anyhow::ensure!(
+            hwnd == GetForegroundWindow(),
+            "Foreground changed during inspection"
+        );
+        Ok(InputTarget {
+            window: ForegroundWindow {
+                process_name,
+                title,
+                is_elevated,
+            },
+            window_id: Some(hwnd.0 as isize),
+            focus_id: Some(if available {
+                info.hwndFocus.0 as isize
+            } else {
+                0
+            }),
+            caret,
         })
     }
 }

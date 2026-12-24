@@ -3,7 +3,7 @@
 
 #![allow(unsafe_code)]
 
-use crate::pointer_lease::PointerLease;
+use crate::{InputTarget, pointer_lease::PointerLease};
 use anyhow::{Result, bail};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -43,27 +43,45 @@ pub fn execute_action(
     display: &DisplayInfo,
     action: &AgentAction,
     lease: &PointerLease,
+    target: &InputTarget,
+    check: &dyn Fn(&InputTarget) -> Result<()>,
 ) -> Result<()> {
+    check(target)?;
     match action {
         AgentAction::Click {
             point,
             button,
             double,
+        }
+        | AgentAction::ZoomClick {
+            point,
+            button,
+            double,
+            ..
         } => {
             wait_for_cursor_settle(
                 lease,
                 Duration::from_millis(120),
                 Duration::from_millis(600),
             );
+            check(target)?;
             let home = current_cursor_pos();
             lease.begin_loan(home, Duration::from_millis(800));
             let pt = display.to_physical(*point);
             let res = (|| -> Result<()> {
                 move_cursor_physical(pt)?;
                 thread::sleep(Duration::from_millis(12));
+                check(target)?;
                 click_button(*button)?;
                 if *double {
                     thread::sleep(Duration::from_millis(45));
+                    // A first click may legitimately focus a child in the same window.
+                    let focused = super::displays::input_target()?;
+                    anyhow::ensure!(
+                        focused.window_id == target.window_id && focused.window == target.window,
+                        "Double click interrupted by a window change"
+                    );
+                    check(&focused)?;
                     click_button(*button)?;
                 }
                 Ok(())
@@ -73,25 +91,44 @@ pub fn execute_action(
             }
             res
         }
+        AgentAction::Move { point } => {
+            wait_for_cursor_settle(lease, Duration::from_millis(80), Duration::from_millis(400));
+            check(target)?;
+            let home = current_cursor_pos();
+            lease.begin_loan(home, Duration::from_millis(600));
+            let pt = display.to_physical(*point);
+            let res = move_cursor_physical(pt);
+            // Keep pointer parked on hover target briefly so hover-only menus/buttons appear.
+            thread::sleep(Duration::from_millis(90));
+            let _ = lease.end_loan(true);
+            res
+        }
         AgentAction::Drag { from, to } => {
             wait_for_cursor_settle(
                 lease,
                 Duration::from_millis(120),
                 Duration::from_millis(600),
             );
+            check(target)?;
             let home = current_cursor_pos();
             lease.begin_loan(home, Duration::from_millis(2000));
             let p1 = display.to_physical(*from);
             let p2 = display.to_physical(*to);
             let res = (|| -> Result<()> {
                 move_cursor_physical(p1)?;
+                check(target)?;
                 send_mouse(MOUSEEVENTF_LEFTDOWN, 0, 0, 0)?;
                 thread::sleep(Duration::from_millis(35));
                 for step in 1..=10 {
                     let t = step as f32 / 10.0;
                     let x = p1.x + ((p2.x - p1.x) as f32 * t).round() as i32;
                     let y = p1.y + ((p2.y - p1.y) as f32 * t).round() as i32;
-                    move_cursor_physical(PhysicalPoint { x, y })?;
+                    if let Err(err) =
+                        check(target).and_then(|_| move_cursor_physical(PhysicalPoint { x, y }))
+                    {
+                        let _ = send_mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0);
+                        return Err(err);
+                    }
                     thread::sleep(Duration::from_millis(12));
                 }
                 send_mouse(MOUSEEVENTF_LEFTUP, 0, 0, 0)
@@ -106,11 +143,13 @@ pub fn execute_action(
             delta_x,
             delta_y,
         } => {
+            check(target)?;
             let home = current_cursor_pos();
             lease.begin_loan(home, Duration::from_millis(500));
             let pt = display.to_physical(*point);
             let res = (|| -> Result<()> {
                 move_cursor_physical(pt)?;
+                check(target)?;
                 if *delta_y != 0 {
                     send_mouse(MOUSEEVENTF_WHEEL, 0, 0, *delta_y)?;
                 }
@@ -124,9 +163,9 @@ pub fn execute_action(
             }
             res
         }
-        AgentAction::TypeText { text } => type_text(text),
+        AgentAction::TypeText { text } => type_text(text, &|| check(target)),
         AgentAction::PressHotkey { keys } => press_hotkey(keys),
-        AgentAction::OpenApp { app_name } => open_app(app_name),
+        AgentAction::OpenApp { app_name } => open_app(app_name, target, check),
         AgentAction::Wait { millis } => {
             thread::sleep(Duration::from_millis((*millis).min(30_000)));
             Ok(())
@@ -134,6 +173,9 @@ pub fn execute_action(
         AgentAction::Annotate { .. }
         | AgentAction::LookCloser
         | AgentAction::InvokeTool { .. }
+        | AgentAction::TakeNote { .. }
+        | AgentAction::Remember { .. }
+        | AgentAction::Blocked { .. }
         | AgentAction::Finish { .. } => Ok(()),
     }
 }
@@ -209,80 +251,152 @@ pub fn move_cursor_physical(pt: PhysicalPoint) -> Result<()> {
 
 /// Focus an already-running application window matching `app_name`, or launch it from
 /// Windows Start Menu / Desktop shortcuts / Start Apps (with Win-key search fallback).
-fn open_app(app_name: &str) -> Result<()> {
+fn open_app(
+    app_name: &str,
+    target: &InputTarget,
+    check: &dyn Fn(&InputTarget) -> Result<()>,
+) -> Result<()> {
     let query = app_name.trim();
     if query.is_empty() {
         return Ok(());
     }
     let keywords = app_search_keywords(query);
 
-    // 1. Instant foreground switch if the app window is already open (even if minimized).
-    if try_focus_existing_window(&keywords) {
-        thread::sleep(Duration::from_millis(350));
+    let is_matched_foreground = || -> bool {
+        super::displays::foreground_window().ok().is_some_and(|fg| {
+            window_matches_app_query(query, fg.process_name.as_deref(), fg.title.as_deref())
+        })
+    };
+
+    // 1. Instant foreground switch if the real native app window is already open (even if minimized).
+    if try_focus_existing_window(query, &keywords) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(320) {
+            if is_matched_foreground() {
+                thread::sleep(Duration::from_millis(30));
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
         return Ok(());
     }
 
     // 2. Pure-Rust Start Menu / Desktop shortcut launch (<15ms, zero PowerShell cold-start!)
-    //    with UWP `Get-StartApps` fallback only when no `.lnk` shortcut matches.
+    //    with UWP `Get-StartApps` fallback when no `.lnk` shortcut matches.
     if try_launch_shortcut_fast(&keywords) || try_launch_uwp_fallback(&keywords) {
-        thread::sleep(Duration::from_millis(850));
-        let _ = try_focus_existing_window(&keywords);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(1400) {
+            if is_matched_foreground() {
+                thread::sleep(Duration::from_millis(50));
+                return Ok(());
+            }
+            if check(target).is_ok() && try_focus_existing_window(query, &keywords) {
+                thread::sleep(Duration::from_millis(50));
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
         return Ok(());
     }
 
-    // 3. Fallback: open Windows Start search, type app name, press Enter.
-    press_hotkey(&["win".into()])?;
-    thread::sleep(Duration::from_millis(400));
-    type_text(query)?;
-    thread::sleep(Duration::from_millis(500));
-    press_hotkey(&["enter".into()])?;
-    thread::sleep(Duration::from_millis(1000));
-    Ok(())
+    // 3. No matching running window, shortcut, or Start app exists locally.
+    //    Return a clear actionable error so the model immediately pivots (e.g. open_url / browser)
+    //    instead of blindly retrying `open_app` in a loop.
+    let _ = check(target);
+    bail!(
+        "Application '{query}' is not installed locally (no matching running window, Start Menu/Desktop shortcut, or Start app found). Do NOT retry open_app for '{query}'; if it is a website or web service, open its URL with browser__open_url or use a browser instead."
+    )
 }
 
-fn app_search_keywords(query: &str) -> Vec<String> {
-    let lower = query.to_lowercase();
+pub(super) fn app_search_keywords(query: &str) -> Vec<String> {
+    let lower = query.trim().to_lowercase();
+    if lower.is_empty() {
+        return Vec::new();
+    }
     let mut keys = vec![lower.clone()];
-    let aliases: &[(&[&str], &[&str])] = &[
-        (&["豆包", "doubao"], &["豆包", "doubao"]),
-        (&["微信", "wechat", "weixin"], &["微信", "wechat", "weixin"]),
-        (&["企业微信", "wxwork"], &["企业微信", "wxwork"]),
-        (&["飞书", "feishu", "lark"], &["飞书", "feishu", "lark"]),
-        (&["钉钉", "dingtalk"], &["钉钉", "dingtalk"]),
-        (&["记事本", "notepad"], &["记事本", "notepad"]),
-        (
-            &["计算器", "calc", "calculator"],
-            &["计算器", "calc", "calculator"],
-        ),
-        (&["谷歌", "chrome"], &["chrome", "google chrome"]),
-        (&["edge", "浏览器"], &["msedge", "microsoft edge"]),
-        (&["网易云", "cloudmusic"], &["网易云", "cloudmusic"]),
-        (
-            &["终端", "terminal", "wt"],
-            &["windowsterminal", "terminal", "wt"],
-        ),
-        (&["资源管理器", "explorer"], &["explorer"]),
-        (
-            &["vscode", "vs code", "code"],
-            &["visual studio code", "code"],
-        ),
-    ];
-    for (triggers, expanded) in aliases {
-        if triggers.iter().any(|t| lower.contains(t)) {
-            for &item in *expanded {
-                if !keys.iter().any(|k| k == item) {
-                    keys.push(item.to_string());
-                }
-            }
+    // Generic executable-suffix normalization (e.g. "notepad.exe" <-> "notepad").
+    if let Some(stem) = lower.strip_suffix(".exe")
+        && !stem.is_empty()
+        && !keys.iter().any(|k| k == stem)
+    {
+        keys.push(stem.to_string());
+    }
+    // Generic whitespace-stripped form (e.g. "visual studio code" -> "visualstudiocode").
+    if lower.contains(char::is_whitespace) {
+        let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+        if !compact.is_empty() && !keys.iter().any(|k| k == &compact) {
+            keys.push(compact);
         }
     }
     keys
 }
 
+/// Extract the trailing application-name segment of a standard Windows title
+/// (`"<Document or Tab> - <Application Name>"`). Returns `None` if the title has no separator.
+fn title_app_suffix(title_lower: &str) -> Option<&str> {
+    for sep in [" - ", " — ", " – ", " | "] {
+        if let Some((_, suffix)) = title_lower.rsplit_once(sep) {
+            let trimmed = suffix.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
+}
+
+/// Strictly check whether a window genuinely belongs to `app_query` using OS-level semantics
+/// (process stem match, exact title match, single-segment title match, or trailing app-name
+/// segment match), without hardcoding any brand names, browser lists, or search-engine titles.
+pub(super) fn window_matches_app_query(
+    app_query: &str,
+    process_name: Option<&str>,
+    title: Option<&str>,
+) -> bool {
+    let keywords = app_search_keywords(app_query);
+    if keywords.is_empty() {
+        return false;
+    }
+    let proc_lower = process_name.unwrap_or("").trim().to_lowercase();
+    let proc_stem = proc_lower.strip_suffix(".exe").unwrap_or(&proc_lower);
+    let title_lower = title.unwrap_or("").trim().to_lowercase();
+
+    // Tier 0: Process name or executable stem matches the requested app.
+    if !proc_stem.is_empty()
+        && keywords
+            .iter()
+            .any(|k| proc_lower == *k || proc_stem == *k || proc_stem.contains(k.as_str()))
+    {
+        return true;
+    }
+
+    if title_lower.is_empty() {
+        return false;
+    }
+
+    // Tier 1: Exact window title match.
+    if keywords.contains(&title_lower) {
+        return true;
+    }
+
+    // Tier 2: Multi-segment title ("<Document/Tab> - <App>") must match the trailing app segment,
+    // so a document or browser tab titled "<Query> - Search - <Browser>" never falsely matches.
+    if let Some(suffix) = title_app_suffix(&title_lower) {
+        return keywords
+            .iter()
+            .any(|k| suffix == *k || suffix.contains(k.as_str()));
+    }
+
+    // Tier 3: Single-segment title (no separator) containing the query.
+    keywords.iter().any(|k| title_lower.contains(k.as_str()))
+}
+
 struct WindowMatchCtx {
+    query: String,
     keywords: Vec<String>,
     self_pid: u32,
-    found: Option<HWND>,
+    /// Best match: `(priority_tier, hwnd)` where tier 0 = process match, tier 1 = title match.
+    best: Option<(u8, HWND)>,
 }
 
 unsafe extern "system" fn find_app_window_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -299,19 +413,28 @@ unsafe extern "system" fn find_app_window_cb(hwnd: HWND, lparam: LPARAM) -> BOOL
 
         let mut title_buf = [0u16; 256];
         let len = GetWindowTextW(hwnd, &mut title_buf);
-        let title = String::from_utf16_lossy(&title_buf[..len as usize]).to_lowercase();
-        let proc_name = query_proc_name(pid).unwrap_or_default().to_lowercase();
+        let title = String::from_utf16_lossy(&title_buf[..len as usize]);
+        let proc_name = query_proc_name(pid).unwrap_or_default();
         if title.is_empty() && proc_name.is_empty() {
             return BOOL(1);
         }
 
-        if ctx
-            .keywords
-            .iter()
-            .any(|k| title.contains(k.as_str()) || proc_name.contains(k.as_str()))
-        {
-            ctx.found = Some(hwnd);
+        let proc_lower = proc_name.to_lowercase();
+        let proc_stem = proc_lower.strip_suffix(".exe").unwrap_or(&proc_lower);
+        let proc_hit = !proc_stem.is_empty()
+            && ctx
+                .keywords
+                .iter()
+                .any(|k| proc_lower == *k || proc_stem == *k || proc_stem.contains(k.as_str()));
+        if proc_hit {
+            ctx.best = Some((0, hwnd));
             return BOOL(0);
+        }
+
+        if window_matches_app_query(&ctx.query, Some(&proc_name), Some(&title))
+            && ctx.best.as_ref().is_none_or(|(tier, _)| *tier > 1)
+        {
+            ctx.best = Some((1, hwnd));
         }
     }
     BOOL(1)
@@ -338,15 +461,16 @@ fn query_proc_name(pid: u32) -> Option<String> {
     }
 }
 
-fn try_focus_existing_window(keywords: &[String]) -> bool {
+fn try_focus_existing_window(query: &str, keywords: &[String]) -> bool {
     let mut ctx = WindowMatchCtx {
+        query: query.to_string(),
         keywords: keywords.to_vec(),
         self_pid: std::process::id(),
-        found: None,
+        best: None,
     };
     unsafe {
         let _ = EnumWindows(Some(find_app_window_cb), LPARAM(&raw mut ctx as isize));
-        if let Some(hwnd) = ctx.found {
+        if let Some((_, hwnd)) = ctx.best {
             let _ = ShowWindow(hwnd, SW_RESTORE);
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
@@ -357,39 +481,48 @@ fn try_focus_existing_window(keywords: &[String]) -> bool {
 }
 
 fn try_launch_shortcut_fast(keywords: &[String]) -> bool {
-    let mut dirs = Vec::new();
+    let mut dirs: Vec<(std::path::PathBuf, u8)> = Vec::new();
     if let Ok(appdata) = std::env::var("APPDATA") {
-        dirs.push(std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"));
+        dirs.push((
+            std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs"),
+            3,
+        ));
     }
     if let Ok(progdata) = std::env::var("PROGRAMDATA") {
-        dirs.push(
+        dirs.push((
             std::path::PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"),
-        );
+            3,
+        ));
     }
+    // Scan Desktop roots at depth 1 only so user project folders (e.g. node_modules) on Desktop
+    // are never walked recursively.
     if let Ok(profile) = std::env::var("USERPROFILE") {
-        dirs.push(std::path::PathBuf::from(profile).join("Desktop"));
+        dirs.push((std::path::PathBuf::from(profile).join("Desktop"), 1));
     }
-    dirs.push(std::path::PathBuf::from(r"C:\Users\Public\Desktop"));
+    dirs.push((std::path::PathBuf::from(r"C:\Users\Public\Desktop"), 1));
 
-    for root in dirs {
-        if let Some(found) = find_shortcut_recursive(&root, keywords, 3) {
-            let wide: Vec<u16> = found
-                .to_string_lossy()
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect();
-            let res = unsafe {
-                ShellExecuteW(
-                    None,
-                    w!("open"),
-                    PCWSTR(wide.as_ptr()),
-                    PCWSTR::null(),
-                    PCWSTR::null(),
-                    SW_SHOWNORMAL,
-                )
-            };
-            if (res.0 as isize) > 32 {
-                return true;
+    for kw in keywords {
+        let single = std::slice::from_ref(kw);
+        for (root, max_depth) in &dirs {
+            if let Some(found) = find_shortcut_recursive(root, single, *max_depth) {
+                let wide: Vec<u16> = found
+                    .to_string_lossy()
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let res = unsafe {
+                    ShellExecuteW(
+                        None,
+                        w!("open"),
+                        PCWSTR(wide.as_ptr()),
+                        PCWSTR::null(),
+                        PCWSTR::null(),
+                        SW_SHOWNORMAL,
+                    )
+                };
+                if (res.0 as isize) > 32 {
+                    return true;
+                }
             }
         }
     }
@@ -409,7 +542,13 @@ fn find_shortcut_recursive(
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            subdirs.push(path);
+            let dir_name = entry.file_name().to_string_lossy().to_lowercase();
+            if !matches!(
+                dir_name.as_str(),
+                "node_modules" | ".git" | "target" | ".venv" | "dist" | "build"
+            ) {
+                subdirs.push(path);
+            }
             continue;
         }
         let ext = path
@@ -505,7 +644,7 @@ fn send_mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, mouse_data: i32) -> Re
     Ok(())
 }
 
-fn type_text(text: &str) -> Result<()> {
+fn type_text(text: &str, check: &dyn Fn() -> Result<()>) -> Result<()> {
     if text.is_empty() {
         return Ok(());
     }
@@ -533,9 +672,13 @@ fn type_text(text: &str) -> Result<()> {
                     },
                 },
             };
+            check()?;
             // SAFETY: Valid 2-element INPUT slice.
             unsafe {
-                let _ = SendInput(&[down, up], size_of::<INPUT>() as i32);
+                anyhow::ensure!(
+                    SendInput(&[down, up], size_of::<INPUT>() as i32) == 2,
+                    "Text input incomplete"
+                );
             }
             thread::sleep(Duration::from_millis(12));
         }
@@ -546,12 +689,12 @@ fn type_text(text: &str) -> Result<()> {
     let previous = read_clipboard_text();
     set_clipboard_text(text)?;
     thread::sleep(Duration::from_millis(25));
-    press_hotkey(&["ctrl".into(), "v".into()])?;
+    let paste = check().and_then(|_| press_hotkey(&["ctrl".into(), "v".into()]));
     thread::sleep(Duration::from_millis(90));
     if let Some(prev) = previous {
         let _ = set_clipboard_text(&prev);
     }
-    Ok(())
+    paste
 }
 
 fn press_hotkey(keys: &[String]) -> Result<()> {
@@ -575,7 +718,8 @@ fn press_hotkey(keys: &[String]) -> Result<()> {
 
     // SAFETY: Valid INPUT slice.
     let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
-    if sent == 0 {
+    if sent as usize != inputs.len() {
+        release_all_modifiers();
         bail!("SendInput hotkey was blocked (target window may be elevated)");
     }
     Ok(())
@@ -695,5 +839,42 @@ fn set_clipboard_text(text: &str) -> Result<()> {
         })();
         let _ = CloseClipboard();
         res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generic_window_matching_distinguishes_app_from_document_or_tab_prefix() {
+        // A browser tab whose leading title contains the query must not match the app itself.
+        assert!(!window_matches_app_query(
+            "MyApp",
+            Some("browser.exe"),
+            Some("MyApp - Search - Browser")
+        ));
+        // Exact process or window title matches cleanly.
+        assert!(window_matches_app_query(
+            "MyApp",
+            Some("MyApp.exe"),
+            Some("MyApp")
+        ));
+        // Trailing "<Document> - <App>" segment matches generically in any language.
+        assert!(window_matches_app_query(
+            "记事本",
+            Some("notepad.exe"),
+            Some("无标题 - 记事本")
+        ));
+        assert!(window_matches_app_query(
+            "Browser",
+            Some("browser.exe"),
+            Some("New Tab - Browser")
+        ));
+        assert!(window_matches_app_query(
+            "notepad.exe",
+            Some("notepad.exe"),
+            Some("Untitled - Notepad")
+        ));
     }
 }
