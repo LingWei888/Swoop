@@ -1,8 +1,13 @@
 //! GUI atomic actions, on-screen teaching annotations, MCP client runtime, and reusable Skills.
 
+pub mod builtin;
 pub mod mcp;
 pub mod skills;
 
+pub use builtin::{
+    BrowserHelperProvider, RestrictedFilesystemProvider, StructuredTableProvider,
+    register_core_builtin_tools,
+};
 pub use mcp::{HttpMcpClient, StdioMcpClient, ToolRegistry};
 pub use skills::{SkillDefinition, builtin_skills, load_skills, match_skill};
 
@@ -30,6 +35,19 @@ pub enum AgentAction {
         #[serde(default)]
         double: bool,
     },
+    /// Precision click on a small/dense control: Swoop extracts a 2× zoomed crop around `point`
+    /// and confirms the exact center of `target` before sending the click.
+    ZoomClick {
+        point: NormalizedPoint,
+        button: MouseButton,
+        #[serde(default)]
+        double: bool,
+        target: String,
+    },
+    /// Move the pointer to hover over a coordinate without clicking (reveals hover-only menus/buttons).
+    Move {
+        point: NormalizedPoint,
+    },
     Drag {
         from: NormalizedPoint,
         to: NormalizedPoint,
@@ -45,7 +63,7 @@ pub enum AgentAction {
     PressHotkey {
         keys: Vec<String>,
     },
-    /// Open or switch directly to a desktop application by name (e.g. "豆包", "微信", "Notepad", "Chrome").
+    /// Open or switch directly to a desktop application by name (e.g. "Notepad", "Calculator").
     OpenApp {
         app_name: String,
     },
@@ -65,6 +83,17 @@ pub enum AgentAction {
         server: String,
         tool_name: String,
         arguments: serde_json::Value,
+    },
+    /// Record a short working note for long multi-step tasks (preserved across history trimming).
+    TakeNote {
+        note: String,
+    },
+    /// Persist a lasting user preference across future sessions (never stores passwords/keys).
+    Remember {
+        preference: String,
+    },
+    Blocked {
+        summary: String,
     },
     Finish {
         summary: String,
