@@ -30,5 +30,9 @@ webview2-com.workspace = true
 windows.workspace = true
 windows62.workspace = true
 
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+futures-util.workspace = true
+tokio-tungstenite.workspace = true
+
 [lints]
 workspace = true
