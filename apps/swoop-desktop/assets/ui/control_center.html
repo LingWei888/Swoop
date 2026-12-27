@@ -1051,6 +1051,104 @@
   .skill-steps { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 12px; }
   .skill-steps li { margin-bottom: 3px; }
 
+  /* Workbench analytics */
+  .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
+  .stat-card { padding: 14px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+  .stat-label { color: var(--muted); font-size: 11.5px; }
+  .stat-value { margin-top: 5px; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 20px; line-height: 1.15; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .stat-foot { margin-top: 5px; color: var(--text-secondary); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .analytics-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(280px, 0.85fr); gap: 12px; margin-bottom: 20px; }
+  .heatmap-wrap { padding: 14px 16px 16px; }
+  .heatmap-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  .heatmap-title { font-weight: 600; font-size: 13px; }
+  .heatmap { display: grid; grid-template-columns: repeat(15, minmax(10px, 1fr)); gap: 5px; }
+  .heat-cell { aspect-ratio: 1; min-width: 9px; border-radius: 3px; background: var(--surface-subtle); border: 1px solid var(--border); }
+  .heat-cell[data-level="1"] { background: color-mix(in srgb, var(--ok) 24%, var(--surface-subtle)); }
+  .heat-cell[data-level="2"] { background: color-mix(in srgb, var(--ok) 44%, var(--surface-subtle)); }
+  .heat-cell[data-level="3"] { background: color-mix(in srgb, var(--ok) 68%, var(--surface-subtle)); }
+  .heat-cell[data-level="4"] { background: var(--ok); }
+  .heat-legend { display: flex; align-items: center; gap: 4px; margin-top: 9px; color: var(--muted); font-size: 10.5px; }
+  .heat-legend .heat-cell { width: 10px; flex: 0 0 10px; }
+  .model-rank-list { display: flex; flex-direction: column; gap: 8px; }
+  .model-rank { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 9px; }
+  .model-rank-index { color: var(--muted); font-family: 'Cascadia Mono', Consolas, monospace; font-size: 11px; }
+  .model-rank-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .model-rank-bar { height: 5px; border-radius: 99px; background: var(--surface-subtle); overflow: hidden; margin-top: 4px; }
+  .model-rank-bar span { display: block; height: 100%; border-radius: inherit; background: var(--text-secondary); }
+  .model-rank-value { font-family: 'Cascadia Mono', Consolas, monospace; font-size: 11px; color: var(--muted); }
+
+  .brand-mark { width: 34px; height: 34px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; font-weight: 700; font-size: 13px; letter-spacing: -0.04em; border: 1px solid var(--border-strong); background: var(--surface-subtle); color: var(--text); }
+  .brand-mark svg { width: 18px; height: 18px; display: block; flex-shrink: 0; }
+  .brand-mark.chatgpt { color: var(--text); }
+  .brand-mark.gemini { color: #4285f4; }
+  .brand-mark.deepseek { color: #4d6bfe; }
+  .brand-mark.kimi { color: var(--text); }
+  .brand-mark.claude { color: #d97757; }
+  .brand-mark.qwen { color: #082dff; }
+  .brand-mark.zhipu { color: #3859ff; }
+  .brand-mark.grok { color: var(--text); }
+  .brand-mark.ollama { color: var(--text); }
+  .brand-mark.third-party { color: var(--text-secondary); }
+
+  .pagination { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+  .pagination-label { color: var(--muted); font-size: 11.5px; margin-right: 2px; }
+  .pagination .btn { min-width: 28px; padding: 0 8px; }
+
+  .session-row { cursor: pointer; transition: background .14s ease; }
+  .session-row:hover { background: var(--surface-hover); }
+  .session-detail-row td { padding: 0; background: var(--surface-subtle); }
+  .session-detail { padding: 12px 15px 14px; color: var(--text-secondary); font-size: 12px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .session-detail strong { display: block; color: var(--text); font-size: 11px; margin-bottom: 2px; }
+  .session-detail-steps { grid-column: 1 / -1; margin-top: 4px; border-top: 1px solid var(--border); padding-top: 10px; }
+  .session-step-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+  .session-step-item { display: flex; align-items: flex-start; gap: 8px; padding: 7px 10px; border-radius: 7px; background: var(--surface); border: 1px solid var(--border); font-size: 11.5px; line-height: 1.45; }
+  .session-step-idx { font-family: 'Cascadia Mono', Consolas, monospace; font-size: 10.5px; color: var(--muted); min-width: 22px; flex-shrink: 0; }
+  .session-step-time { font-family: 'Cascadia Mono', Consolas, monospace; font-size: 10.5px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+  .session-step-body { flex: 1; min-width: 0; color: var(--text-secondary); word-break: break-word; }
+
+  .drawer .field.is-hidden { display: none; }
+  .field-inline { display: flex; align-items: center; gap: 8px; }
+  .field-inline > input { flex: 1; min-width: 0; }
+  .model-picker { display: none; margin-top: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-subtle); }
+  .model-picker.open { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .model-option { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 6px; font-size: 11.5px; color: var(--text-secondary); background: var(--surface); border: 1px solid var(--border); }
+  .model-option input { accent-color: var(--text); }
+  input[readonly], input:disabled, select:disabled { opacity: .62; cursor: not-allowed; }
+
+  .drawer { width: 500px; max-width: 94vw; }
+  .drawer-head { padding: 17px 22px; }
+  .drawer-body { padding: 20px 22px; }
+  .drawer-foot { padding: 13px 22px; }
+
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 60px 1fr; }
+    .app:not(.sidebar-collapsed) { grid-template-columns: 60px 1fr; }
+    .brand-name, .collapse-btn, .nav-label, .nav-meta, .footer-btn span, .footer-divider { display: none !important; }
+    .brand-row { padding: 0; justify-content: center; }
+    .nav-scroll { padding: 4px 8px 10px; }
+    .nav-item { justify-content: center; padding: 0; }
+    .sidebar-footer { flex-direction: column; padding: 8px; }
+    .footer-btn { width: 100%; flex: none; padding: 0; }
+    .content { padding: 14px 12px 24px; }
+    .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .analytics-grid { grid-template-columns: 1fr; }
+    .skill-grid { grid-template-columns: 1fr; }
+    .provider-row { align-items: flex-start; }
+    .provider-actions { padding-top: 1px; }
+    .setting-row { align-items: flex-start; flex-direction: column; gap: 9px; }
+    .setting-row > div:last-child, .setting-row > select { width: 100% !important; }
+  }
+
+  @media (max-width: 620px) {
+    .topbar { padding-left: 12px; }
+    .topbar-status, .topbar-sep, .win-controls { display: none; }
+    .provider-sub { max-width: 44vw; }
+    .provider-actions .icon-ghost-btn { display: none; }
+    .heatmap { grid-template-columns: repeat(10, minmax(10px, 1fr)); }
+    .session-detail { grid-template-columns: 1fr 1fr; }
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+
   .empty-state {
     text-align: center;
     padding: 34px 20px;
@@ -1173,9 +1271,120 @@
     from { opacity: 0; transform: translateY(-6px); }
     to { opacity: 1; transform: translateY(0); }
   }
+
+  /* Skippable Onboarding Tutorial Modal */
+  .onboard-backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--backdrop);
+    backdrop-filter: blur(4px);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    z-index: 35;
+  }
+  .onboard-backdrop.open { display: flex; }
+  .onboard-modal {
+    width: 600px;
+    max-width: 96vw;
+    max-height: 88vh;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 14px;
+    box-shadow: var(--shadow-drawer);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    animation: toastIn 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .onboard-head {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .onboard-head-left { display: flex; align-items: center; gap: 10px; }
+  .onboard-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 99px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+  .onboard-steps-bar {
+    display: flex;
+    gap: 6px;
+    padding: 12px 20px 0;
+  }
+  .onboard-step-pip {
+    flex: 1;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--border);
+    transition: background 0.18s ease;
+  }
+  .onboard-step-pip.done { background: var(--ok); }
+  .onboard-step-pip.active { background: var(--cta-bg); }
+  .onboard-body {
+    padding: 18px 20px 20px;
+    overflow-y: auto;
+    flex: 1;
+  }
+  .onboard-title { font-size: 16px; font-weight: 650; margin: 0 0 6px; color: var(--text); }
+  .onboard-desc { font-size: 12.5px; color: var(--muted); margin: 0 0 16px; line-height: 1.55; }
+  .onboard-card {
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 13px 15px;
+    margin-bottom: 10px;
+  }
+  .onboard-card-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .onboard-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .onboard-choice {
+    text-align: left;
+    padding: 10px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text);
+    cursor: pointer;
+    font-family: inherit;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .onboard-choice:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+  .onboard-choice.active { border-color: var(--cta-bg); box-shadow: 0 0 0 1px var(--cta-bg); }
+  .onboard-choice strong { display: block; font-size: 12.5px; margin-bottom: 3px; }
+  .onboard-choice span { display: block; font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+  .onboard-foot {
+    padding: 12px 20px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .onboard-foot-right { display: flex; align-items: center; gap: 8px; }
 </style>
 </head>
 <body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden"><defs><linearGradient gradientUnits="userSpaceOnUse" id="gem-grad-0" x1="7" x2="11" y1="15.5" y2="12"><stop stop-color="#08B962"/><stop offset="1" stop-color="#08B962" stop-opacity="0"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="gem-grad-1" x1="8" x2="11.5" y1="5.5" y2="11"><stop stop-color="#F94543"/><stop offset="1" stop-color="#F94543" stop-opacity="0"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="gem-grad-2" x1="3.5" x2="17.5" y1="13.5" y2="12"><stop stop-color="#FABC12"/><stop offset=".46" stop-color="#FABC12" stop-opacity="0"/></linearGradient></defs></svg>
 <div class="app" id="appRoot">
   <!-- 3-Section Collapsible Sidebar -->
   <aside class="sidebar">
@@ -1263,10 +1472,10 @@
         <button class="nav-item" data-page="sessions" type="button">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
-            <span class="nav-label" data-i18n="navSessions">会话记录</span>
+            <span class="nav-label" data-i18n="navSessions">会话与用量</span>
           </span>
         </button>
-        <button class="nav-item" data-page="audit" type="button">
+        <button class="nav-item" data-page="audit" type="button" style="display:none;">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
             <span class="nav-label" data-i18n="navAudit">用量与审计</span>
@@ -1280,7 +1489,7 @@
     <div class="sidebar-footer">
       <button class="footer-btn" id="btnSidebarCmd" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-        <span data-i18n="footerCmd">快捷指令</span>
+        <span data-i18n="footerCmd">快捷键设置</span>
       </button>
       <div class="footer-divider"></div>
       <button class="footer-btn" id="btnSidebarSettings" data-page="settings" type="button">
@@ -1321,20 +1530,22 @@
     <div class="content" id="scrollArea">
       <!-- 1. Workbench -->
       <section class="page active" id="page-overview">
-        <div class="workbench-strip">
-          <div class="workbench-left">
-            <span class="section-title" data-i18n="runModeLabel">运行模式</span>
-            <div class="segmented" id="wbModeSegment">
-              <button class="seg-btn" data-wb-mode="live" type="button" data-i18n="modeSegLive">实时执行</button>
-              <button class="seg-btn" data-wb-mode="dry" type="button" data-i18n="modeSegDry">预览模式</button>
-            </div>
+        <div class="stat-grid">
+          <div class="stat-card"><div class="stat-label" data-i18n="wbTodayTokens">今日估算 Token</div><div class="stat-value" id="wbTodayTokens">0</div><div class="stat-foot" id="wbTodayTokensFoot">—</div></div>
+          <div class="stat-card"><div class="stat-label" data-i18n="wbTodayCost">今日费用</div><div class="stat-value" id="wbTodayCost">$0.00</div><div class="stat-foot" data-i18n="wbCostFoot">按本地会话记录汇总</div></div>
+          <div class="stat-card"><div class="stat-label" data-i18n="wbSessionCount">会话数</div><div class="stat-value" id="wbSessionCount">0</div><div class="stat-foot" data-i18n="wbSessionFoot">最近 7 天</div></div>
+          <div class="stat-card"><div class="stat-label" data-i18n="wbActiveChannels">可用通道</div><div class="stat-value" id="wbActiveChannels">0</div><div class="stat-foot" id="wbActiveChannelsFoot">—</div></div>
+        </div>
+
+        <div class="analytics-grid">
+          <div class="card heatmap-wrap">
+            <div class="heatmap-head"><div><div class="heatmap-title" data-i18n="tokenWallTitle">Token 消耗活跃墙</div><div class="setting-desc" data-i18n="tokenWallDesc">按天查看最近 30 天的估算消耗</div></div><span class="pill" id="tokenWallTotal">0 tokens</span></div>
+            <div class="heatmap" id="tokenHeatmap"></div>
+            <div class="heat-legend"><span data-i18n="less">少</span><span class="heat-cell" data-level="0"></span><span class="heat-cell" data-level="1"></span><span class="heat-cell" data-level="2"></span><span class="heat-cell" data-level="3"></span><span class="heat-cell" data-level="4"></span><span data-i18n="more">多</span></div>
           </div>
-          <div class="workbench-right">
-            <button class="link-chip" id="wbVoiceLink" type="button">
-              <span class="dot ok" id="wbVoiceDot"></span>
-              <span id="wbVoiceText"></span>
-            </button>
-            <button class="btn btn-sm" id="btnWbProbeActive" type="button" data-i18n="probeNow">探测当前通道</button>
+          <div class="card">
+            <div class="card-title"><span data-i18n="modelUsageTitle">模型消耗排行</span><span class="section-count" id="modelUsageCount">0</span></div>
+            <div id="modelUsageList" class="model-rank-list"></div>
           </div>
         </div>
 
@@ -1343,9 +1554,9 @@
             <span data-i18n="wbProvidersTitle">模型通道</span>
             <span class="section-count" id="wbProviderCount">0</span>
           </div>
-          <button class="btn btn-sm" id="btnWbAddProvider" type="button">+ <span data-i18n="addProvider">添加供应商</span></button>
         </div>
-        <div class="provider-list" id="wbProviderList" style="margin-bottom:22px;"></div>
+        <div class="provider-list" id="wbProviderList" style="margin-bottom:8px;"></div>
+        <div class="pagination" id="wbProviderPagination" style="margin-bottom:14px;"></div>
 
         <div class="section-bar">
           <div class="section-title">
@@ -1361,21 +1572,18 @@
         <div class="section-bar">
           <div class="segmented" id="providerFilterSegment">
             <button class="seg-btn active" data-filter="all" type="button">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3v18"/><path d="M3 12h18"/></svg>
               <span data-i18n="filterAll">全部供应商</span>
             </button>
-            <button class="seg-btn" data-filter="ready" type="button">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-              <span data-i18n="filterReady">已就绪</span>
-            </button>
-            <button class="seg-btn" data-filter="local" type="button">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>
-              <span data-i18n="filterLocal">本地模型</span>
-            </button>
+            <button class="seg-btn" data-filter="chatgpt" type="button"><span data-i18n="filterChatGPT">ChatGPT</span></button>
+            <button class="seg-btn" data-filter="gemini" type="button"><span data-i18n="filterGemini">Gemini</span></button>
+            <button class="seg-btn" data-filter="deepseek" type="button"><span data-i18n="filterDeepSeek">DeepSeek</span></button>
+            <button class="seg-btn" data-filter="kimi" type="button"><span data-i18n="filterKimi">Kimi</span></button>
+            <button class="seg-btn" data-filter="third_party" type="button"><span data-i18n="filterThirdParty">三方接口</span></button>
           </div>
           <span class="section-count" id="providerFilterCount"></span>
         </div>
         <div class="provider-list" id="providerList"></div>
+        <div class="pagination" id="providerPagination"></div>
       </section>
 
       <!-- 3. Voice Recognition -->
@@ -1421,6 +1629,13 @@
               </div>
             </div>
             <div class="setting-row">
+              <label for="voiceLiveCollaboration">
+                <div class="setting-label" data-i18n="voiceLiveLabel">任务中实时协作</div>
+                <div class="setting-desc" id="voiceLiveDescription" data-i18n="voiceLiveDesc">任务期间向所选 OpenAI Realtime 服务发送脱敏屏幕截图，选择持续监听时也发送麦克风音频。</div>
+              </label>
+              <input id="voiceLiveCollaboration" type="checkbox" aria-describedby="voiceLiveDescription" />
+            </div>
+            <div class="setting-row">
               <div>
                 <div class="setting-label" data-i18n="voiceLangLabel">识别语种偏好</div>
                 <div class="setting-desc" data-i18n="voiceLangDesc">用于提示默认语音识别或外部语音模型提升准确率</div>
@@ -1440,6 +1655,7 @@
           <button class="btn btn-sm" id="btnAddVoiceModelInline" type="button">+ <span data-i18n="addVoiceModel">接入语音模型</span></button>
         </div>
         <div id="voiceProviderList" class="provider-list"></div>
+        <div class="pagination" id="voicePagination"></div>
       </section>
 
       <!-- 4. Skills -->
@@ -1485,6 +1701,13 @@
 
       <!-- 6. Sessions -->
       <section class="page" id="page-sessions">
+        <div class="usage-bar">
+          <div class="usage-item"><span class="usage-lbl" data-i18n="usageTodayLbl">今日估算用量</span><span class="usage-val" id="usageTodayVal">$0.0000</span></div>
+          <div class="usage-item"><span class="usage-lbl" data-i18n="usageTotalLbl">近期累计</span><span class="usage-val" id="usageTotalVal">$0.0000</span></div>
+          <div class="usage-item"><span class="usage-lbl" data-i18n="usageSessionsLbl">会话数</span><span class="usage-val" id="usageSessionsVal">0</span></div>
+          <div class="usage-item"><span class="usage-lbl" data-i18n="usageTokensLbl">估算 Token</span><span class="usage-val" id="usageTokensVal">0</span></div>
+        </div>
+        <div class="section-bar"><div class="section-title" data-i18n="sessionsHeading">会话记录与用量明细</div><span class="section-count" data-i18n="sessionExpandHint">点击行展开详情</span></div>
         <div class="table-wrap">
           <table>
             <thead>
@@ -1499,6 +1722,7 @@
             <tbody id="sessionsBody"></tbody>
           </table>
         </div>
+        <div class="pagination" id="sessionsPagination"></div>
       </section>
 
       <!-- 7. Usage & Audit -->
@@ -1506,15 +1730,15 @@
         <div class="usage-bar">
           <div class="usage-item">
             <span class="usage-lbl" data-i18n="usageTodayLbl">今日估算用量</span>
-            <span class="usage-val" id="usageTodayVal">$0.0000</span>
+            <span class="usage-val" id="auditUsageTodayVal">$0.0000</span>
           </div>
           <div class="usage-item">
             <span class="usage-lbl" data-i18n="usageTotalLbl">近期累计</span>
-            <span class="usage-val" id="usageTotalVal">$0.0000</span>
+            <span class="usage-val" id="auditUsageTotalVal">$0.0000</span>
           </div>
           <div class="usage-item">
             <span class="usage-lbl" data-i18n="usageSessionsLbl">会话数</span>
-            <span class="usage-val" id="usageSessionsVal">0</span>
+            <span class="usage-val" id="auditUsageSessionsVal">0</span>
           </div>
           <div class="usage-item">
             <span class="usage-lbl" data-i18n="usageAuditLbl">审计事件</span>
@@ -1525,10 +1749,24 @@
           <div class="section-title" data-i18n="auditHeading">审计事件时间线</div>
         </div>
         <div class="timeline" id="auditList"></div>
+        <div class="pagination" id="auditPagination"></div>
       </section>
 
       <!-- 8. Settings -->
       <section class="page" id="page-settings">
+        <div class="setting-group" id="shortcutSettings">
+          <div class="setting-group-title" data-i18n="shortcutSettingsTitle">快捷键</div>
+          <div class="list-box">
+            <div class="setting-row">
+              <div><div class="setting-label" data-i18n="voiceHotkeyLabel">语音输入快捷键</div><div class="setting-desc" data-i18n="voiceHotkeyDesc">按住快捷键讲话，松开后提交语音</div></div>
+              <select id="setVoiceHotkey" style="width:190px"><option>F8</option><option>F9</option><option>F10</option><option>F11</option><option>F12</option></select>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label" data-i18n="cancelHotkeyLabel">紧急停止快捷键</div><div class="setting-desc" data-i18n="cancelHotkeyDesc">快速连续按两次以中断当前操作</div></div>
+              <select id="setCancelHotkey" style="width:190px"><option value="ESC">ESC × 2</option><option value="PAUSE">Pause × 2</option></select>
+            </div>
+          </div>
+        </div>
         <div class="setting-group">
           <div class="setting-group-title" data-i18n="appearanceTitle">通用与外观</div>
           <div class="list-box">
@@ -1569,15 +1807,22 @@
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
                 <span class="pill"><span class="dot ok"></span><span data-i18n="killSwitchActive">始终就绪</span></span>
-                <span><kbd>Esc</kbd> × 2</span>
+                <span><kbd id="cancelHotkeyDisplay">Esc</kbd> × 2</span>
               </div>
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-label" data-i18n="dryRunLabel">默认预览模式（Dry-Run）</div>
-                <div class="setting-desc" data-i18n="dryRunDesc">仅模拟推理与标注，不触发真实键鼠输入</div>
+                <div class="setting-label" data-i18n="teachLabel">默认教学指路模式（Teach Mode）</div>
+                <div class="setting-desc" data-i18n="teachDesc">仅在屏幕上画框标注并附带操作说明，等待你亲自点击后再指引下一步</div>
               </div>
-              <button class="switch" id="setDryRun" type="button" aria-label="Dry Run"></button>
+              <button class="switch" id="setTeachMode" type="button" aria-label="Teach Mode"></button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="tutorialReplayTitle">新手引导配置教程</div>
+                <div class="setting-desc" data-i18n="tutorialReplayDesc">一步步带你配置模型通道、语音识别与安全护栏，可随时重走一遍</div>
+              </div>
+              <button class="btn btn-sm" id="btnReplayTutorial" type="button" data-i18n="tutorialReplayBtn">重新开始教程</button>
             </div>
             <div class="setting-row">
               <div>
@@ -1641,27 +1886,30 @@
   </div>
   <div class="drawer-body">
     <div class="field">
-      <label data-i18n="quickPresets">一键预设模板</label>
-      <div class="presets">
-        <button class="preset-chip" data-preset="openai" type="button">OpenAI</button>
-        <button class="preset-chip" data-preset="anthropic" type="button">Anthropic</button>
-        <button class="preset-chip" data-preset="deepseek" type="button">DeepSeek</button>
-        <button class="preset-chip" data-preset="ollama" type="button">Ollama</button>
-        <button class="preset-chip" data-preset="custom" type="button" data-i18n="presetCustom">自定义兼容</button>
-      </div>
+      <label for="providerPreset" data-i18n="quickPresets">供应商类型</label>
+      <select id="providerPreset">
+        <option value="" data-i18n="choosePreset">选择供应商</option>
+        <option value="chatgpt_oauth">ChatGPT 账号登录</option>
+        <option value="openai">OpenAI API</option>
+        <option value="gemini">Gemini</option>
+        <option value="anthropic">Anthropic</option>
+        <option value="deepseek">DeepSeek</option>
+        <option value="kimi">Kimi</option>
+        <option value="ollama">Ollama</option>
+        <option value="custom">自定义兼容</option>
+      </select>
     </div>
     <div class="field">
       <label for="fName" data-i18n="fName">配置名称</label>
-      <input id="fName" type="text" placeholder="openai / deepseek / my-relay" />
+      <input id="fName" type="text" placeholder="chatgpt / openai / deepseek" />
     </div>
-    <div class="field">
+    <div class="field" id="protocolField">
       <label for="fProto" data-i18n="fProto">接口协议</label>
       <select id="fProto">
-        <option value="openai_chat">openai_chat (Chat Completions)</option>
-        <option value="openai_responses">openai_responses (Responses API)</option>
-        <option value="anthropic">anthropic (Messages API)</option>
-        <option value="deepseek">deepseek (OpenAI Compatible)</option>
-        <option value="ollama">ollama (Local Offline)</option>
+        <option value="openai_chat">OpenAI Chat Completions (/chat/completions)</option>
+        <option value="openai_responses">OpenAI Responses (/responses)</option>
+        <option value="anthropic">Anthropic Messages (/v1/messages)</option>
+        <option value="gemini">Google GenAI · Gemini (/v1beta/models)</option>
       </select>
     </div>
     <div class="field">
@@ -1670,17 +1918,35 @@
     </div>
     <div class="field">
       <label for="fModel" data-i18n="fModel">模型 ID</label>
-      <input id="fModel" type="text" placeholder="gpt-4.1" />
+      <div class="field-inline"><input id="fModel" type="text" placeholder="gpt-4.1" /><button class="btn btn-sm" id="btnFetchModels" type="button" data-i18n="fetchModels" disabled>获取模型列表</button></div>
+      <div class="model-picker" id="modelPicker"></div>
     </div>
-    <div class="field">
+    <div class="field" id="apiKeySection">
+      <label for="fApiKey" data-i18n="fApiKey">API 密钥</label>
+      <input id="fApiKey" type="password" placeholder="sk-..." autocomplete="new-password" />
+      <div class="security-note" data-i18n="dpapiNote">密钥通过 Windows DPAPI 加密保存在本地。</div>
+    </div>
+    <div class="field is-hidden">
       <label for="fKeyName" data-i18n="fKeyName">凭据库键名 / 环境变量名</label>
       <input id="fKeyName" type="text" placeholder="OPENAI_API_KEY" />
     </div>
-    <div class="field">
-      <label for="fApiKey" data-i18n="fApiKey">API 密钥（留空则保留现有密钥）</label>
-      <input id="fApiKey" type="password" placeholder="sk-..." autocomplete="new-password" />
-      <div class="security-note" data-i18n="dpapiNote">
-        密钥通过 Windows DPAPI 绑定当前用户加密保存，绝不会以明文写入 config.toml 或日志文件。
+    <div class="field" id="oauthAuthPanel" style="display:none;">
+      <label data-i18n="oauthSectionLabel">ChatGPT 账号授权（OAuth 2.0 PKCE）</label>
+      <div class="card" style="padding:12px 14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+          <span class="pill" id="drawerOAuthStatusPill"><span class="dot warn"></span><span id="drawerOAuthStatusText">—</span></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-primary btn-sm" id="btnChatGptLogin" type="button" data-i18n="oauthLoginBtn">登录 ChatGPT 账号授权</button>
+          <button class="btn btn-sm" id="btnCopyOAuthUrl" type="button" style="display:none;" data-i18n="oauthCopyUrlBtn">复制登录链接</button>
+          <button class="btn btn-sm" id="btnChatGptLogout" type="button" style="display:none;" data-i18n="oauthLogoutBtn">退出授权</button>
+        </div>
+        <div id="oauthUrlBox" style="display:none;margin-top:9px;">
+          <input id="oauthUrlPreview" type="text" readonly style="font-family:'Cascadia Mono',Consolas,monospace;font-size:11px;color:var(--muted);" />
+        </div>
+      </div>
+      <div class="security-note" data-i18n="oauthDpapiNote">
+        将打开浏览器前往 auth.openai.com 完成官方授权，OAuth Token 与刷新凭据通过 Windows DPAPI 加密存储在本地。
       </div>
     </div>
   </div>
@@ -1701,9 +1967,11 @@
       <label data-i18n="voicePresets">一键语音模型预设</label>
       <div class="presets">
         <button class="preset-chip" data-voice-preset="openai_whisper" type="button">OpenAI Whisper</button>
+        <button class="preset-chip" data-voice-preset="openai_realtime" type="button">OpenAI Realtime</button>
         <button class="preset-chip" data-voice-preset="groq" type="button">Groq Whisper</button>
         <button class="preset-chip" data-voice-preset="siliconflow" type="button">SiliconFlow SenseVoice</button>
         <button class="preset-chip" data-voice-preset="dashscope" type="button">DashScope Qwen-ASR</button>
+        <button class="preset-chip" data-voice-preset="dashscope_realtime" type="button">DashScope Realtime ASR</button>
         <button class="preset-chip" data-voice-preset="deepseek_asr" type="button">DeepSeek ASR</button>
         <button class="preset-chip" data-voice-preset="local_whisper" type="button">Local Whisper</button>
         <button class="preset-chip" data-voice-preset="custom" type="button" data-i18n="presetCustom">自定义兼容</button>
@@ -1720,6 +1988,8 @@
         <option value="form">form (/audio/transcriptions — OpenAI / Groq / SiliconFlow / Whisper)</option>
         <option value="chat_audio">chat_audio (/chat/completions input_audio — Qwen-ASR / 多模态)</option>
         <option value="deepseek_asr">deepseek_asr (/v1/tools/asr — DeepSeek ASR)</option>
+        <option value="openai_realtime">openai_realtime (WebSocket transcription events)</option>
+        <option value="aliyun_realtime">aliyun_realtime (DashScope WebSocket ASR)</option>
       </select>
     </div>
     <div class="field">
@@ -1728,9 +1998,10 @@
     </div>
     <div class="field">
       <label for="vModel" data-i18n="fModel">模型 ID</label>
-      <input id="vModel" type="text" placeholder="gpt-4o-mini-transcribe / whisper-large-v3-turbo" />
+      <div class="field-inline"><input id="vModel" type="text" placeholder="gpt-4o-mini-transcribe / whisper-large-v3-turbo" /><button class="btn btn-sm" id="btnFetchVoiceModels" type="button" data-i18n="fetchModels">获取模型列表</button></div>
+      <div class="model-picker" id="voiceModelPicker"></div>
     </div>
-    <div class="field">
+    <div class="field is-hidden">
       <label for="vKeyName" data-i18n="voiceKeyNameLabel">凭据库键名（本地服务可留空）</label>
       <input id="vKeyName" type="text" placeholder="OPENAI_API_KEY / GROQ_API_KEY" />
     </div>
@@ -1748,28 +2019,68 @@
   </div>
 </aside>
 
+<!-- Slide-over Drawer 3: Session usage details -->
+<aside class="drawer" id="detailDrawer" aria-hidden="true">
+  <div class="drawer-head"><h2 id="detailDrawerTitle">会话详情</h2><button class="icon-ghost-btn" id="btnCloseDetailDrawer" type="button">✕</button></div>
+  <div class="drawer-body" id="detailDrawerBody"></div>
+  <div class="drawer-foot"><button class="btn" id="btnCloseDetailDrawerFoot" type="button" data-i18n="close">关闭</button></div>
+</aside>
+
 <div class="toast-stack" id="toastStack"></div>
+
+<!-- Skippable First-Run Onboarding Tutorial Modal -->
+<div class="onboard-backdrop" id="onboardBackdrop" aria-hidden="true">
+  <div class="onboard-modal" role="dialog" aria-modal="true" aria-labelledby="onboardTitle">
+    <div class="onboard-head">
+      <div class="onboard-head-left">
+        <span class="onboard-badge" id="onboardStepBadge">1 / 4</span>
+        <strong style="font-size:13.5px;" data-i18n="obHeaderTitle">Swoop 新手配置向导</strong>
+      </div>
+      <button class="btn btn-sm" id="btnObSkipTop" type="button" data-i18n="obSkip">跳过教程</button>
+    </div>
+    <div class="onboard-steps-bar" id="onboardPips">
+      <div class="onboard-step-pip"></div>
+      <div class="onboard-step-pip"></div>
+      <div class="onboard-step-pip"></div>
+      <div class="onboard-step-pip"></div>
+    </div>
+    <div class="onboard-body" id="onboardBody"></div>
+    <div class="onboard-foot">
+      <button class="btn btn-sm" id="btnObSkipFoot" type="button" data-i18n="obSkip">跳过教程</button>
+      <div class="onboard-foot-right">
+        <button class="btn btn-sm" id="btnObPrev" type="button" data-i18n="obPrev">上一步</button>
+        <button class="btn btn-primary btn-sm" id="btnObNext" type="button" data-i18n="obNext">下一步</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <script>
 const I18N = {
   'zh-CN': {
     navWorkbench: '工作台', navProviders: '模型供应商', navVoice: '语音识别',
-    navSkills: 'Skills', navPolicy: '安全策略', navSessions: '会话记录', navAudit: '用量与审计',
-    navSettings: '设置', footerCmd: '快捷指令',
+    navSkills: 'Skills', navPolicy: '安全策略', navSessions: '会话与用量', navAudit: '用量与审计',
+    navSettings: '设置', footerCmd: '快捷键设置',
     todaySpendPrefix: '今日 ',
     runModeLabel: '运行模式',
-    modeSegDry: '预览模式', modeSegTeach: '教学模式', modeSegLive: '实时执行',
+    modeSegTeach: '教学模式', modeSegLive: '实时执行',
     wbProvidersTitle: '模型通道',
-    filterAll: '全部供应商', filterReady: '已就绪', filterLocal: '本地模型',
+    filterAll: '全部', filterReady: '已就绪', filterLocal: '本地模型', filterChatGPT: 'ChatGPT', filterGemini: 'Gemini', filterDeepSeek: 'DeepSeek', filterKimi: 'Kimi', filterThirdParty: '三方接口',
     filterEmpty: '当前筛选条件下没有匹配的模型供应商。',
     probeNow: '探测当前通道', openCmd: '打开快捷指令',
-    addProvider: '添加供应商', addVoiceModel: '接入语音模型', refresh: '刷新', openSkillsDir: '打开 Skills 目录',
+    addProvider: '添加供应商', addVoiceModel: '接入语音模型', refresh: '刷新', openSkillsDir: '打开 Skills 目录', fetchModels: '获取模型列表', close: '关闭', choosePreset: '选择供应商类型', shortcutSettingsTitle: '快捷键设置', voiceHotkeyLabel: '语音输入快捷键', voiceHotkeyDesc: '按住快捷键讲话，松开后提交语音', cancelHotkeyLabel: '紧急停止快捷键', cancelHotkeyDesc: '快速连续按两次以中断当前操作',
+    wbTodayTokens: '今日估算 Token', wbTodayCost: '今日费用', wbCostFoot: '按本地会话记录汇总', wbSessionCount: '会话数', wbSessionFoot: '最近 30 天', wbActiveChannels: '可用通道', tokenWallTitle: 'Token 消耗活跃墙', tokenWallDesc: '按天查看最近 30 天的估算消耗', modelUsageTitle: '模型消耗排行', less: '少', more: '多', usageTokensLbl: '估算 Token', sessionsHeading: '会话记录与用量明细', sessionExpandHint: '点击行展开详情', sessionStepsTitle: '执行步骤与审计明细', sessionStepsLoading: '正在加载会话步骤列表…', sessionStepsEmpty: '该会话暂无详细步骤日志记录。',
     recentTasks: '最近任务', viewAll: '查看全部',
     keyReady: '已就绪', keyLocal: '本地免密', keyMissing: '未配置密钥',
     activeBadge: '当前激活', activate: '设为激活', probe: '探测', probing: '探测中…',
     edit: '编辑', del: '删除', more: '更多', visionTag: '视觉', toolsTag: '工具',
     drawerAddTitle: '添加模型供应商', drawerEditTitle: '编辑模型供应商',
-    quickPresets: '一键预设模板', presetCustom: '自定义兼容',
+    quickPresets: '一键预设模板', presetChatGptOAuth: 'ChatGPT 账号登录', presetCustom: '自定义兼容',
+    oauthSectionLabel: 'ChatGPT 账号授权（OAuth 2.0 PKCE）',
+    oauthLoginBtn: '登录 ChatGPT 账号授权', oauthReloginBtn: '重新授权', oauthLoggingBtn: '等待浏览器授权…',
+    oauthCopyUrlBtn: '复制登录链接', oauthUrlCopied: '已复制 ChatGPT 登录链接，可粘贴到浏览器中打开',
+    oauthLogoutBtn: '退出授权', oauthAuthorized: '已授权', oauthNotAuthorized: '未登录授权',
+    oauthDpapiNote: '将打开浏览器前往 auth.openai.com 完成官方授权，OAuth Token 与刷新凭据通过 Windows DPAPI 加密存储在本地。',
     fName: '配置名称', fProto: '接口协议', fUrl: 'API 地址（Base URL）',
     fModel: '模型 ID', fKeyName: '凭据库键名 / 环境变量名',
     fApiKey: 'API 密钥（留空则保留现有密钥）',
@@ -1785,8 +2096,9 @@ const I18N = {
     voiceCaptureTitle: '麦克风与拾音方式', testMic: '测试麦克风', testingMic: '采样中…',
     micDefault: '跟随 Windows 系统默认麦克风',
     micSelectLabel: '输入麦克风', micSelectDesc: '默认跟随 Windows 系统录音设备',
-    voiceModeLabel: '触发方式', voiceModeDesc: '按住说话更省流量，持续监听支持免手势开口即说',
+    voiceModeLabel: '触发方式', voiceModeDesc: '按住快捷键说话，或在任务中实时协作开启时使用持续监听。',
     voiceModePtt: '按住说话', voiceModeVad: '持续监听 (VAD)',
+    voiceLiveLabel: '任务中实时协作', voiceLiveDesc: '任务期间向所选 OpenAI Realtime 服务发送脱敏屏幕截图，选择持续监听时也发送麦克风音频。', voiceLiveUnavailable: '需启用 OpenAI Realtime 语音模型。',
     voiceLangLabel: '识别语种偏好', voiceLangDesc: '用于提示默认语音识别或外部语音模型提升准确率',
     voiceModelsHeading: '可选语音模型（不配置也能直接使用默认语音识别）',
     voiceEmptyTitle: '当前未接入外部语音模型',
@@ -1818,10 +2130,29 @@ const I18N = {
     themeDark: '深色', themeLight: '浅色', themeSystem: '跟随系统',
     quickControlGroupTitle: '快捷操控与硬件急停',
     killSwitchTitle: '硬件急停（Hardware Kill Switch）',
-    killSwitchDesc: '在任何任务执行期间，连按两次 Esc 键立即中断所有键鼠操作并释放控制权',
+    killSwitchDesc: '在任何任务执行期间，快速连按两次所选快捷键，中断键鼠操作并释放控制权',
     killSwitchActive: '始终就绪',
-    dryRunLabel: '默认预览模式（Dry-Run）', dryRunDesc: '仅模拟推理与标注，不触发真实键鼠输入',
-    teachLabel: '默认教学模式（Teach Mode）', teachDesc: '仅在屏幕上绘制柔和标注引导，由你亲自点击',
+    teachLabel: '默认教学指路模式（Teach Mode）', teachDesc: '仅在屏幕上画框标注并附带操作说明，等待你亲自点击后再指引下一步',
+    tutorialReplayTitle: '新手引导配置教程', tutorialReplayDesc: '一步步带你配置模型通道、语音识别与安全护栏，可随时重走一遍',
+    tutorialReplayBtn: '重新开始教程',
+    obHeaderTitle: 'Swoop 新手配置向导', obSkip: '跳过教程', obPrev: '上一步', obNext: '下一步', obFinish: '完成并打开快捷指令',
+    obStep1Title: '欢迎使用 Swoop · 选择语言与外观',
+    obStep1Desc: 'Swoop 是 Windows 原生桌面 AI 助手。先挑选顺手的界面语言与主题，之后随时可在「设置」里修改。',
+    obStep2Title: '第 2 步 · 配置至少一个 AI 模型通道',
+    obStep2Desc: 'Swoop 需要视觉/规划模型来理解屏幕内容。你可以直接登录 ChatGPT 账号，或填入 OpenAI / Anthropic / DeepSeek / 本地 Ollama。密钥通过 Windows DPAPI 本地加密保存。',
+    obStep2StatusLbl: '当前激活通道状态',
+    obStep2OpenCustom: '自定义 / 编辑模型',
+    obStep3Title: '第 3 步 · 选择默认模式与测试语音',
+    obStep3Desc: '「实时执行」由 AI 直接操控键鼠（你一动鼠标即自动让权）；「教学模式」只画框指路，等你亲自点击后再推进下一步。按住 F8 即可随时语音下达指令。',
+    obStep3LiveDesc: 'AI 看屏后直接操作桌面；按两次 Esc 急停，你移动/点击鼠标会自动让权。',
+    obStep3TeachDesc: 'AI 在屏幕上画持久高亮框与说明文字，等你自己点击并等待画面稳定后指路下一步。',
+    obStep3VoiceCard: '语音识别（默认免配置）',
+    obStep3VoiceHint: '默认已启用系统内置语音识别，无需额外 API 密钥。可点右侧按钮先测试麦克风电平。',
+    obStep4Title: '第 4 步 · 安全护栏与准备起飞',
+    obStep4Desc: '一切准备就绪！你随时可以通过桌面悬浮蝴蝶（或系统托盘）唤起快捷指令栏，并在「设置」中随时重新打开本教程。',
+    obSafety1: '硬件急停：任务期间连按两次 Esc，立即中断一切输入。',
+    obSafety2: '不抢鼠标：实时执行时你一动鼠标或键盘，AI 会自动让出控制权。',
+    obSafety3: '隐私脱敏：密码管理器等敏感窗口在截图上传模型前自动遮罩保护。',
     jpegLabel: '视觉截图压缩画质', jpegDesc: '平衡文字识别清晰度与传输延迟（推荐 82）',
     floatingBallLabel: '桌面悬浮球',
     floatingBallDesc: '置顶显示并自动排除截屏捕获（WDA_EXCLUDEFROMCAPTURE），可随时复位至主屏顶部',
@@ -1834,22 +2165,28 @@ const I18N = {
   },
   'en-US': {
     navWorkbench: 'Workbench', navProviders: 'Providers', navVoice: 'Voice',
-    navSkills: 'Skills', navPolicy: 'Policy', navSessions: 'Sessions', navAudit: 'Usage & Audit',
-    navSettings: 'Settings', footerCmd: 'Command',
+    navSkills: 'Skills', navPolicy: 'Policy', navSessions: 'Sessions & Usage', navAudit: 'Usage & Audit',
+    navSettings: 'Settings', footerCmd: 'Shortcuts',
     todaySpendPrefix: 'Today ',
     runModeLabel: 'Run Mode',
-    modeSegDry: 'Dry-Run', modeSegTeach: 'Teach', modeSegLive: 'Live',
+    modeSegTeach: 'Teach', modeSegLive: 'Live',
     wbProvidersTitle: 'Model Channels',
-    filterAll: 'All', filterReady: 'Ready', filterLocal: 'Local',
+    filterAll: 'All', filterReady: 'Ready', filterLocal: 'Local', filterChatGPT: 'ChatGPT', filterGemini: 'Gemini', filterDeepSeek: 'DeepSeek', filterKimi: 'Kimi', filterThirdParty: 'Third-party',
     filterEmpty: 'No providers match the selected filter.',
     probeNow: 'Probe Active', openCmd: 'Command Palette',
-    addProvider: 'Add Provider', addVoiceModel: 'Add Voice Model', refresh: 'Refresh', openSkillsDir: 'Open Skills Folder',
+    addProvider: 'Add Provider', addVoiceModel: 'Add Voice Model', refresh: 'Refresh', openSkillsDir: 'Open Skills Folder', fetchModels: 'Fetch Models', close: 'Close', choosePreset: 'Choose provider', shortcutSettingsTitle: 'Keyboard Shortcuts', voiceHotkeyLabel: 'Push-to-talk key', voiceHotkeyDesc: 'Hold to speak, release to submit', cancelHotkeyLabel: 'Emergency stop key', cancelHotkeyDesc: 'Press twice quickly to stop the current task',
+    wbTodayTokens: 'Estimated Tokens Today', wbTodayCost: 'Cost Today', wbCostFoot: 'From local session records', wbSessionCount: 'Sessions', wbSessionFoot: 'Last 30 days', wbActiveChannels: 'Ready Channels', tokenWallTitle: 'Token Activity', tokenWallDesc: 'Estimated daily consumption over the last 30 days', modelUsageTitle: 'Model Usage Ranking', less: 'Less', more: 'More', usageTokensLbl: 'Estimated Tokens', sessionsHeading: 'Sessions and Usage Details', sessionExpandHint: 'Click a row to expand details', sessionStepsTitle: 'Execution Steps & Audit Trail', sessionStepsLoading: 'Loading session steps…', sessionStepsEmpty: 'No detailed step events logged for this session.',
     recentTasks: 'Recent Tasks', viewAll: 'View All',
     keyReady: 'Ready', keyLocal: 'Local', keyMissing: 'Missing Key',
     activeBadge: 'Active', activate: 'Set Active', probe: 'Probe', probing: 'Probing…',
     edit: 'Edit', del: 'Delete', more: 'More', visionTag: 'Vision', toolsTag: 'Tools',
     drawerAddTitle: 'Add Model Provider', drawerEditTitle: 'Edit Model Provider',
-    quickPresets: 'One-Click Presets', presetCustom: 'Custom Compatible',
+    quickPresets: 'One-Click Presets', presetChatGptOAuth: 'Sign in with ChatGPT', presetCustom: 'Custom Compatible',
+    oauthSectionLabel: 'ChatGPT Account Authorization (OAuth 2.0 PKCE)',
+    oauthLoginBtn: 'Sign in with ChatGPT', oauthReloginBtn: 'Re-authorize', oauthLoggingBtn: 'Waiting for browser…',
+    oauthCopyUrlBtn: 'Copy Login Link', oauthUrlCopied: 'Copied ChatGPT login link to clipboard.',
+    oauthLogoutBtn: 'Sign Out', oauthAuthorized: 'Signed In', oauthNotAuthorized: 'Sign In Required',
+    oauthDpapiNote: 'Opens your browser to auth.openai.com for official authorization. OAuth tokens are sealed locally with Windows DPAPI.',
     fName: 'Profile Name', fProto: 'Protocol', fUrl: 'Base URL',
     fModel: 'Model ID', fKeyName: 'Vault Key / Env Name',
     fApiKey: 'API Key (leave blank to keep existing)',
@@ -1865,8 +2202,9 @@ const I18N = {
     voiceCaptureTitle: 'Microphone & Trigger', testMic: 'Test Mic', testingMic: 'Sampling…',
     micDefault: 'Follow Windows Default Microphone',
     micSelectLabel: 'Input Microphone', micSelectDesc: 'Defaults to the Windows system recording device',
-    voiceModeLabel: 'Trigger Mode', voiceModeDesc: 'Push-to-Talk saves bandwidth; Continuous VAD enables hands-free speech',
+    voiceModeLabel: 'Trigger Mode', voiceModeDesc: 'Hold the shortcut to speak, or use Continuous VAD during live collaboration.',
     voiceModePtt: 'Push-to-Talk', voiceModeVad: 'Continuous VAD',
+    voiceLiveLabel: 'Live collaboration during tasks', voiceLiveDesc: 'Send masked screen snapshots to the selected OpenAI Realtime service during tasks. Continuous VAD also streams microphone audio.', voiceLiveUnavailable: 'Requires an active OpenAI Realtime voice model.',
     voiceLangLabel: 'Recognition Language', voiceLangDesc: 'Language hint passed to system or custom speech recognizer',
     voiceModelsHeading: 'Optional Voice Models (Not required when using Default Speech)',
     voiceEmptyTitle: 'No External Voice Model Configured',
@@ -1898,10 +2236,29 @@ const I18N = {
     themeDark: 'Dark', themeLight: 'Light', themeSystem: 'System',
     quickControlGroupTitle: 'Quick Controls & Hardware Kill Switch',
     killSwitchTitle: 'Hardware Kill Switch',
-    killSwitchDesc: 'Press Esc twice at any time during task execution to immediately halt input and regain control',
+    killSwitchDesc: 'Press the selected key twice quickly during task execution to halt input and regain control',
     killSwitchActive: 'Always Armed',
-    dryRunLabel: 'Default Preview Mode (Dry-Run)', dryRunDesc: 'Simulate planning & annotations without sending real mouse/keyboard input',
-    teachLabel: 'Default Teach Mode (Annotate Only)', teachDesc: 'Draw gentle on-screen highlights so you can click yourself',
+    teachLabel: 'Default Teach Mode (Guide Only)', teachDesc: 'Highlight targets with step instructions and wait for you to click before advancing',
+    tutorialReplayTitle: 'Setup & Onboarding Tutorial', tutorialReplayDesc: 'Step-by-step guide to configure your model, voice input, and safety controls',
+    tutorialReplayBtn: 'Replay Tutorial',
+    obHeaderTitle: 'Swoop Quick Setup Guide', obSkip: 'Skip Tutorial', obPrev: 'Back', obNext: 'Next', obFinish: 'Finish & Open Command',
+    obStep1Title: 'Welcome to Swoop · Language & Theme',
+    obStep1Desc: 'Swoop is your native Windows desktop AI operator. Pick your preferred language and theme first — you can change them anytime in Settings.',
+    obStep2Title: 'Step 2 · Connect an AI Model Provider',
+    obStep2Desc: 'Swoop uses a vision/planning model to understand your screen. Sign in with ChatGPT or add OpenAI / Anthropic / DeepSeek / local Ollama. Secrets are sealed locally via Windows DPAPI.',
+    obStep2StatusLbl: 'Active Channel Status',
+    obStep2OpenCustom: 'Custom / Edit Provider',
+    obStep3Title: 'Step 3 · Run Mode & Voice Input',
+    obStep3Desc: 'Live mode executes actions directly (auto-yielding whenever you touch the mouse). Teach mode draws persistent highlights and waits for you to click each step. Hold F8 anytime to speak.',
+    obStep3LiveDesc: 'AI operates your desktop directly; double-Esc emergency stops, and moving your mouse yields control.',
+    obStep3TeachDesc: 'AI highlights where to click with step captions and waits for you to click before guiding the next step.',
+    obStep3VoiceCard: 'Speech Recognition (Zero-Config Default)',
+    obStep3VoiceHint: 'Built-in OS speech recognition is ready with no API key needed. Test your microphone below.',
+    obStep4Title: 'Step 4 · Safety Guardrails & Ready to Fly',
+    obStep4Desc: 'You are all set! Click the floating butterfly (or tray icon) anytime to open the Command Palette, and replay this tutorial anytime from Settings.',
+    obSafety1: 'Hardware Kill Switch: Press Esc twice anytime to halt all input immediately.',
+    obSafety2: 'User Takeover: Move or click your mouse during Live execution and AI yields control.',
+    obSafety3: 'Privacy Masking: Password managers and sensitive windows are redacted before screenshots leave your PC.',
     jpegLabel: 'Screenshot JPEG Quality', jpegDesc: 'Balances OCR clarity and network latency (recommended: 82)',
     floatingBallLabel: 'Desktop Floating Badge',
     floatingBallDesc: 'Always-on-top and excluded from screen capture (WDA_EXCLUDEFROMCAPTURE)',
@@ -1918,7 +2275,7 @@ const I18N = {
     navSettings: '設定', footerCmd: '快捷指令',
     todaySpendPrefix: '今日 ',
     runModeLabel: '運行模式',
-    modeSegDry: '預覽模式', modeSegTeach: '教學模式', modeSegLive: '即時執行',
+    modeSegTeach: '教學模式', modeSegLive: '即時執行',
     wbProvidersTitle: '模型通道',
     filterAll: '全部供應商', filterReady: '已就緒', filterLocal: '本地模型',
     filterEmpty: '目前篩選條件下沒有符合的模型供應商。',
@@ -1929,7 +2286,12 @@ const I18N = {
     activeBadge: '目前啟用', activate: '設為啟用', probe: '探測', probing: '探測中…',
     edit: '編輯', del: '刪除', more: '更多', visionTag: '視覺', toolsTag: '工具',
     drawerAddTitle: '新增模型供應商', drawerEditTitle: '編輯模型供應商',
-    quickPresets: '一鍵預設範本', presetCustom: '自訂相容',
+    quickPresets: '一鍵預設範本', presetChatGptOAuth: 'ChatGPT 帳號登入', presetCustom: '自訂相容',
+    oauthSectionLabel: 'ChatGPT 帳號授權（OAuth 2.0 PKCE）',
+    oauthLoginBtn: '登入 ChatGPT 帳號授權', oauthReloginBtn: '重新授權', oauthLoggingBtn: '等待瀏覽器授權…',
+    oauthCopyUrlBtn: '複製登入連結', oauthUrlCopied: '已複製 ChatGPT 登入連結，可貼到瀏覽器中開啟',
+    oauthLogoutBtn: '登出授權', oauthAuthorized: '已授權', oauthNotAuthorized: '未登入授權',
+    oauthDpapiNote: '將開啟瀏覽器前往 auth.openai.com 完成官方授權，OAuth Token 與重新整理憑證透過 Windows DPAPI 加密儲存在本地。',
     fName: '設定名稱', fProto: '介面協定', fUrl: 'API 位址（Base URL）',
     fModel: '模型 ID', fKeyName: '憑證庫鍵名 / 環境變數名',
     fApiKey: 'API 金鑰（留空則保留現有金鑰）',
@@ -1945,8 +2307,9 @@ const I18N = {
     voiceCaptureTitle: '麥克風與收音方式', testMic: '測試麥克風', testingMic: '取樣中…',
     micDefault: '跟隨 Windows 系統預設麥克風',
     micSelectLabel: '輸入麥克風', micSelectDesc: '預設跟隨 Windows 系統錄音裝置',
-    voiceModeLabel: '觸發方式', voiceModeDesc: '按住說話更省流量，持續監聽支援免手動開口即說',
+    voiceModeLabel: '觸發方式', voiceModeDesc: '按住快速鍵說話，或在開啟任務中即時協作時使用持續監聽。',
     voiceModePtt: '按住說話', voiceModeVad: '持續監聽 (VAD)',
+    voiceLiveLabel: '任務中即時協作', voiceLiveDesc: '任務期間將遮罩螢幕截圖傳送至所選的 OpenAI Realtime 服務，選擇持續監聽時也會傳送麥克風音訊。', voiceLiveUnavailable: '需啟用 OpenAI Realtime 語音模型。',
     voiceLangLabel: '辨識語種偏好', voiceLangDesc: '用於提示語音辨識引擎提升準確率',
     voiceModelsHeading: '可選語音模型（不設定亦可使用預設語音辨識）',
     voiceEmptyTitle: '尚未接入外部語音模型',
@@ -1979,8 +2342,27 @@ const I18N = {
     killSwitchTitle: '硬體急停（Hardware Kill Switch）',
     killSwitchDesc: '在任何任務執行期間，連按兩次 Esc 鍵立即中斷所有鍵鼠操作並釋放控制權',
     killSwitchActive: '始終就緒',
-    dryRunLabel: '預設預覽模式（Dry-Run）', dryRunDesc: '僅模擬推理與標註，不觸發真實鍵鼠輸入',
-    teachLabel: '預設教學模式（Teach Mode）', teachDesc: '僅在螢幕上繪製柔和標註引導，由您親自點擊',
+    teachLabel: '預設教學指路模式（Teach Mode）', teachDesc: '僅在螢幕上畫框標註並附帶說明，等待您親自點擊後再指引下一步',
+    tutorialReplayTitle: '新手引導設定教學', tutorialReplayDesc: '一步步帶您設定模型通道、語音辨識與安全護欄，可隨時重跑一遍',
+    tutorialReplayBtn: '重新開始教學',
+    obHeaderTitle: 'Swoop 新手設定精靈', obSkip: '跳過教學', obPrev: '上一步', obNext: '下一步', obFinish: '完成並開啟快捷指令',
+    obStep1Title: '歡迎使用 Swoop · 選擇語言與外觀',
+    obStep1Desc: 'Swoop 是 Windows 原生桌面 AI 助手。先挑選順手的介面語言與主題，之後隨時可在「設定」修改。',
+    obStep2Title: '第 2 步 · 設定至少一個 AI 模型通道',
+    obStep2Desc: 'Swoop 需要視覺/規劃模型來理解螢幕內容。您可以登入 ChatGPT 帳號，或填入 OpenAI / Anthropic / DeepSeek / 本地 Ollama。',
+    obStep2StatusLbl: '目前啟用通道狀態',
+    obStep2OpenCustom: '自訂 / 編輯模型',
+    obStep3Title: '第 3 步 · 選擇預設模式與測試語音',
+    obStep3Desc: '「即時執行」由 AI 直接操控（您一動滑鼠即自動讓權）；「教學模式」只畫框指路，等您親自點擊後再推進下一步。按住 F8 即可語音輸入。',
+    obStep3LiveDesc: 'AI 看螢幕後直接操作桌面；連按兩次 Esc 急停，移動或點擊滑鼠自動讓權。',
+    obStep3TeachDesc: 'AI 在螢幕上畫持久高亮框與說明文字，等您自己點擊並待畫面穩定後指引下一步。',
+    obStep3VoiceCard: '語音辨識（預設免設定）',
+    obStep3VoiceHint: '預設已啟用系統內建語音辨識，無需額外金鑰。可點擊右側測試麥克風。',
+    obStep4Title: '第 4 步 · 安全護欄與準備就緒',
+    obStep4Desc: '一切準備完成！點擊桌面懸浮蝴蝶即可喚起快捷指令列，也可隨時在「設定」重新開啟本教學。',
+    obSafety1: '硬體急停：任務期間連按兩次 Esc，立即中斷一切輸入。',
+    obSafety2: '不搶滑鼠：即時執行時您一動滑鼠或鍵盤，AI 會自動讓出控制權。',
+    obSafety3: '隱私遮罩：密碼管理器等敏感視窗在截圖上傳模型前自動遮罩保護。',
     jpegLabel: '視覺截圖壓縮畫質', jpegDesc: '平衡文字辨識清晰度與傳輸延遲（建議 82）',
     floatingBallLabel: '桌面懸浮球',
     floatingBallDesc: '置頂顯示並自動排除截圖擷取（WDA_EXCLUDEFROMCAPTURE），可隨時復位至主螢幕頂部',
@@ -1997,7 +2379,7 @@ const I18N = {
     navSettings: '設定', footerCmd: 'コマンド',
     todaySpendPrefix: '今日 ',
     runModeLabel: '実行モード',
-    modeSegDry: 'プレビュー', modeSegTeach: 'ティーチ', modeSegLive: '実機実行',
+    modeSegTeach: 'ティーチ', modeSegLive: '実機実行',
     wbProvidersTitle: 'モデルチャネル',
     filterAll: 'すべて', filterReady: '準備完了', filterLocal: 'ローカル',
     filterEmpty: '条件に一致するプロバイダーがありません。',
@@ -2008,7 +2390,12 @@ const I18N = {
     activeBadge: '有効', activate: '有効化', probe: 'テスト', probing: '確認中…',
     edit: '編集', del: '削除', more: 'その他', visionTag: 'Vision', toolsTag: 'Tools',
     drawerAddTitle: 'プロバイダーを追加', drawerEditTitle: 'プロバイダーを編集',
-    quickPresets: 'ワンクリックプリセット', presetCustom: 'カスタム互換',
+    quickPresets: 'ワンクリックプリセット', presetChatGptOAuth: 'ChatGPT ログイン', presetCustom: 'カスタム互換',
+    oauthSectionLabel: 'ChatGPT アカウント認証 (OAuth 2.0 PKCE)',
+    oauthLoginBtn: 'ChatGPT でログイン', oauthReloginBtn: '再認証', oauthLoggingBtn: 'ブラウザ認証待機中…',
+    oauthCopyUrlBtn: 'ログインURLをコピー', oauthUrlCopied: 'ログインURLをクリップボードにコピーしました',
+    oauthLogoutBtn: 'ログアウト', oauthAuthorized: '認証済', oauthNotAuthorized: '未認証',
+    oauthDpapiNote: 'ブラウザで auth.openai.com の公式認証を開きます。OAuth トークンは Windows DPAPI でローカルに暗号化保存されます。',
     fName: 'プロファイル名', fProto: 'プロトコル', fUrl: 'ベース URL',
     fModel: 'モデル ID', fKeyName: 'キー保存名 / 環境変数名',
     fApiKey: 'API キー（空欄で既存キーを維持）',
@@ -2024,8 +2411,9 @@ const I18N = {
     voiceCaptureTitle: 'マイクと入力モード', testMic: 'マイクテスト', testingMic: '測定中…',
     micDefault: 'Windows 標準マイクを使用',
     micSelectLabel: '入力マイク', micSelectDesc: '既定では Windows の標準録音デバイスを使用します',
-    voiceModeLabel: '入力トリガー', voiceModeDesc: 'プッシュトゥトークまたは常時待機（VAD）を選択します',
+    voiceModeLabel: '入力トリガー', voiceModeDesc: 'ショートカットを押して話すか、ライブ協働中に VAD を使用します。',
     voiceModePtt: 'プッシュトゥトーク', voiceModeVad: '常時待機 (VAD)',
+    voiceLiveLabel: 'タスク中のライブ協働', voiceLiveDesc: 'タスク中はマスク済みの画面を選択した OpenAI Realtime サービスに送信します。VAD を選択するとマイク音声も送信します。', voiceLiveUnavailable: 'OpenAI Realtime 音声モデルを有効にしてください。',
     voiceLangLabel: '認識言語ヒント', voiceLangDesc: '音声認識の精度を高めるための優先言語です',
     voiceModelsHeading: 'オプション音声モデル（未設定でも標準音声認識が使えます）',
     voiceEmptyTitle: '外部音声モデルは未設定です',
@@ -2059,8 +2447,27 @@ const I18N = {
     killSwitchTitle: 'ハードウェア緊急停止 (Kill Switch)',
     killSwitchDesc: 'タスク実行中に Esc キーを2回連続で押すと、即座に入力を中断して制御を返却します',
     killSwitchActive: '常時待機中',
-    dryRunLabel: '既定のプレビューモード（Dry-Run）', dryRunDesc: '推論と注釈のみを行い、実際のマウス・キーボード入力は送信しません',
-    teachLabel: '既定のティーチモード（画面注釈のみ）', teachDesc: '操作位置を画面上にハイライト表示し、ユーザー自身がクリックします',
+    teachLabel: '既定のティーチモード（画面案内のみ）', teachDesc: '操作対象をハイライトと手順付きで表示し、ユーザーのクリック後に次の手順を案内します',
+    tutorialReplayTitle: '初期セットアップチュートリアル', tutorialReplayDesc: 'モデル・音声認識・安全設定を順を追って設定できます（いつでもやり直し可能）',
+    tutorialReplayBtn: 'チュートリアルを再開',
+    obHeaderTitle: 'Swoop セットアップガイド', obSkip: 'スキップ', obPrev: '戻る', obNext: '次へ', obFinish: '完了してコマンドを開く',
+    obStep1Title: 'Swoop へようこそ · 言語とテーマ',
+    obStep1Desc: 'Windows ネイティブのデスクトップ AI アシスタントです。まず言語とテーマを選択してください（後から設定で変更できます）。',
+    obStep2Title: 'ステップ 2 · AI モデルプロバイダーを設定',
+    obStep2Desc: '画面認識と操作計画のためにモデルが必要です。ChatGPT ログインまたは OpenAI / Anthropic / DeepSeek / ローカル Ollama を設定してください。',
+    obStep2StatusLbl: '現在の有効チャネル',
+    obStep2OpenCustom: 'カスタム / 編集',
+    obStep3Title: 'ステップ 3 · 実行モードと音声テスト',
+    obStep3Desc: '「実機実行」は AI が直接操作します（マウス操作で即座に譲ります）。「ティーチ」は画面に枠を出して案内し、あなたのクリックを待って次へ進みます。F8 長押しで音声入力も使えます。',
+    obStep3LiveDesc: 'AI が直接操作。Esc 2回で緊急停止、マウス操作で即座に制御を返却します。',
+    obStep3TeachDesc: '操作場所を枠と説明で表示し、ユーザーがクリックして画面が落ち着いてから次を案内します。',
+    obStep3VoiceCard: '音声認識（設定不要で標準有効）',
+    obStep3VoiceHint: 'OS 標準の音声認識が追加キー不要で使えます。右のボタンでマイクを確認できます。',
+    obStep4Title: 'ステップ 4 · 安全機能と準備完了',
+    obStep4Desc: '準備が整いました！デスクトップの蝶をクリックしてコマンドパレットを開けます。このチュートリアルは設定からいつでも再実行できます。',
+    obSafety1: 'ハードウェア緊急停止：Esc を2回連続で押すと即座に入力を中断します。',
+    obSafety2: '自動譲歩：実機実行中にマウスやキーボードに触れると AI が自動で停止・譲歩します。',
+    obSafety3: 'プライバシー保護：パスワード管理アプリ等は送信前に自動マスクされます。',
     jpegLabel: 'スクリーンショット画質（JPEG）', jpegDesc: '文字の鮮明さと通信速度のバランスを調整します（推奨 82）',
     floatingBallLabel: 'フローティングバッジ',
     floatingBallDesc: '最前面表示かつキャプチャ除外（WDA_EXCLUDEFROMCAPTURE）。いつでも初期位置へ戻せます',
@@ -2085,18 +2492,23 @@ const PAGE_ICONS = {
 };
 
 const PRESETS = {
+  chatgpt_oauth: { name: 'chatgpt', protocol: 'chatgpt_oauth', base_url: 'https://api.openai.com/v1', model_id: 'gpt-4.1', key_name: 'SWOOP_CHATGPT_OAUTH_CHATGPT' },
   openai: { name: 'openai', protocol: 'openai_chat', base_url: 'https://api.openai.com/v1', model_id: 'gpt-4.1', key_name: 'OPENAI_API_KEY' },
+  gemini: { name: 'gemini', protocol: 'gemini', base_url: 'https://generativelanguage.googleapis.com/v1beta', model_id: 'gemini-2.5-flash', key_name: 'GEMINI_API_KEY' },
   anthropic: { name: 'anthropic', protocol: 'anthropic', base_url: 'https://api.anthropic.com', model_id: 'claude-sonnet-4-20250514', key_name: 'ANTHROPIC_API_KEY' },
   deepseek: { name: 'deepseek', protocol: 'openai_chat', base_url: 'https://api.deepseek.com/v1', model_id: 'deepseek-chat', key_name: 'DEEPSEEK_API_KEY' },
-  ollama: { name: 'ollama', protocol: 'ollama', base_url: 'http://127.0.0.1:11434/v1', model_id: 'qwen2.5vl:7b', key_name: 'OLLAMA_API_KEY' },
-  custom: { name: 'custom', protocol: 'openai_chat', base_url: 'https://', model_id: '', key_name: 'CUSTOM_API_KEY' }
+  kimi: { name: 'kimi', protocol: 'openai_chat', base_url: 'https://api.moonshot.cn/v1', model_id: 'moonshot-v1-8k', key_name: 'MOONSHOT_API_KEY' },
+  ollama: { name: 'ollama', protocol: 'openai_chat', base_url: 'http://127.0.0.1:11434/v1', model_id: 'qwen2.5vl:7b', key_name: 'OLLAMA_API_KEY' },
+  custom: { name: '', protocol: 'openai_chat', base_url: 'https://', model_id: '', key_name: '' }
 };
 
 const VOICE_PRESETS = {
   openai_whisper: { name: 'openai-whisper', protocol: 'form', base_url: 'https://api.openai.com/v1', model_id: 'gpt-4o-mini-transcribe', key_name: 'OPENAI_API_KEY' },
+  openai_realtime: { name: 'openai-realtime-asr', protocol: 'openai_realtime', base_url: 'https://api.openai.com/v1', model_id: 'gpt-4o-mini-transcribe', key_name: 'OPENAI_API_KEY' },
   groq: { name: 'groq-whisper', protocol: 'form', base_url: 'https://api.groq.com/openai/v1', model_id: 'whisper-large-v3-turbo', key_name: 'GROQ_API_KEY' },
   siliconflow: { name: 'siliconflow-sensevoice', protocol: 'form', base_url: 'https://api.siliconflow.cn/v1', model_id: 'FunAudioLLM/SenseVoiceSmall', key_name: 'SILICONFLOW_API_KEY' },
   dashscope: { name: 'dashscope-qwen-asr', protocol: 'chat_audio', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model_id: 'qwen-audio-asr', key_name: 'DASHSCOPE_API_KEY' },
+  dashscope_realtime: { name: 'dashscope-qwen-realtime-asr', protocol: 'aliyun_realtime', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model_id: 'qwen3-asr-flash-realtime', key_name: 'DASHSCOPE_API_KEY' },
   deepseek_asr: { name: 'deepseek-asr', protocol: 'deepseek_asr', base_url: 'https://api.deepseek.com', model_id: 'deepseek-asr', key_name: 'DEEPSEEK_API_KEY' },
   local_whisper: { name: 'local-whisper', protocol: 'form', base_url: 'http://127.0.0.1:8000/v1', model_id: 'whisper-large-v3', key_name: '' },
   custom: { name: 'custom-voice', protocol: 'auto', base_url: 'https://', model_id: '', key_name: 'SWOOP_VOICE_API_KEY' }
@@ -2105,14 +2517,30 @@ const VOICE_PRESETS = {
 let state = null;
 let currentPage = 'overview';
 let providerFilter = 'all';
+let providerPage = 1;
+let sessionsPage = 1;
+let skillPage = 1;
+let auditPage = 1;
+let voicePage = 1;
+const pageSize = 8;
 let sidebarCollapsed = false;
 const probeCache = {};
 const probingSet = new Set();
+const oauthLoggingSet = new Set();
+const oauthAuthUrls = {};
 const voiceProbeCache = {};
 const voiceProbingSet = new Set();
 let testingMic = false;
 let policyDirty = false;
 let burstTimer = null;
+let onboardingOpen = false;
+let onboardingStep = 0;
+let onboardingAutoShown = false;
+let lastMicSummary = '';
+let drawerAuthMode = 'api_key';
+const sessionDetailCache = {};
+const sessionDetailLoading = new Set();
+let activeDetailSessionId = null;
 
 function post(obj) {
   if (window.chrome && window.chrome.webview) {
@@ -2143,6 +2571,27 @@ function showToast(level, message) {
     el.style.transition = 'opacity .18s ease, transform .18s ease';
     setTimeout(() => el.remove(), 200);
   }, 3400);
+}
+
+function copyTextToClipboard(text) {
+  if (!text) return;
+  const fallback = () => {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try { document.execCommand('copy'); } catch (_) {}
+    ta.remove();
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(fallback);
+  } else {
+    fallback();
+  }
+  showToast('success', t('oauthUrlCopied'));
 }
 
 function closeMoreMenus() {
@@ -2276,7 +2725,10 @@ document.getElementById('navMenu').addEventListener('click', (e) => {
   if (btn && btn.dataset.page) setPage(btn.dataset.page);
 });
 document.getElementById('btnSidebarSettings').addEventListener('click', () => setPage('settings'));
-document.getElementById('btnSidebarCmd').addEventListener('click', () => post({ type: 'open_command_palette' }));
+document.getElementById('btnSidebarCmd').addEventListener('click', () => {
+  setPage('settings');
+  document.getElementById('shortcutSettings').scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
 
 function renderTopbar() {
   const titleKeys = {
@@ -2332,7 +2784,7 @@ function renderTopbar() {
 
   const actions = document.getElementById('topbarActions');
   if (currentPage === 'overview') {
-    actions.innerHTML = `${refreshBtn}<button class="btn btn-primary btn-sm" data-top-action="open-cmd" type="button">${esc(t('openCmd'))}</button>`;
+    actions.innerHTML = refreshBtn;
   } else if (currentPage === 'providers') {
     actions.innerHTML = `${refreshBtn}<button class="btn btn-primary btn-sm" data-top-action="add-provider" type="button">+ ${esc(t('addProvider'))}</button>`;
   } else if (currentPage === 'voice') {
@@ -2382,11 +2834,154 @@ function protocolIconSvg(proto, name) {
   return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a4.5 4.5 0 0 1 4.5 4.5v1.5l3 1.7a4.5 4.5 0 0 1-4.5 7.8l-1.5-.9-1.5.9A4.5 4.5 0 0 1 4.5 14v-1.7l-1.5-.8A4.5 4.5 0 0 1 7.5 3.7L9 4.6V4.5A4.5 4.5 0 0 1 12 3z"/><circle cx="12" cy="12" r="2.2"/></svg>';
 }
 
+const BRAND_ICONS = {
+  openai: '<svg fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"/></svg>',
+  claude: '<svg viewBox="0 0 24 24"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="#D97757" fill-rule="nonzero"/></svg>',
+  gemini: '<svg viewBox="0 0 24 24"><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="#3186FF"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gem-grad-0)"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gem-grad-1)"/><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#gem-grad-2)"/></svg>',
+  deepseek: '<svg viewBox="0 0 24 24"><path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" fill="#4D6BFE"/></svg>',
+  kimi: '<svg viewBox="0 0 24 24"><path d="M21.846 0a1.923 1.923 0 110 3.846H20.15a.226.226 0 01-.227-.226V1.923C19.923.861 20.784 0 21.846 0z" fill="#1783FF"/><path d="M11.065 11.199l7.257-7.2c.137-.136.06-.41-.116-.41H14.3a.164.164 0 00-.117.051l-7.82 7.756c-.122.12-.302.013-.302-.179V3.82c0-.127-.083-.23-.185-.23H3.186c-.103 0-.186.103-.186.23V19.77c0 .128.083.23.186.23h2.69c.103 0 .186-.102.186-.23v-3.25c0-.069.025-.135.069-.178l2.424-2.406a.158.158 0 01.205-.023l6.484 4.772a7.677 7.677 0 003.453 1.283c.108.012.2-.095.2-.23v-3.06c0-.117-.07-.212-.164-.227a5.028 5.028 0 01-2.027-.807l-5.613-4.064c-.117-.078-.132-.279-.028-.381z" fill="currentColor"/></svg>',
+  qwen: '<svg viewBox="0 0 24 24"><path d="M19.713 2.825h-5.907c0-.251-.066-.503-.196-.728L12.819.728A1.46 1.46 0 0 0 11.559 0h-1.58c-.52 0-1 .275-1.26.728l-2.42 4.19a1.45 1.45 0 0 0 0 1.453l.791 1.37c.26.448.74.727 1.26.727h11.36c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-.79-1.37a1.46 1.46 0 0 0-1.26-.728zM.195 9.905l2.951 5.115a1.46 1.46 0 0 0-.531.531l-.791 1.37a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h4.84c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451L5.086 7.083a1.46 1.46 0 0 0-1.26-.728h-1.58c-.52 0-1 .276-1.26.728l-.79 1.37a1.45 1.45 0 0 0 0 1.452m15.888 13.367 2.951-5.115c.217.125.469.196.728.196h1.582c.52 0 1-.275 1.26-.728l.79-1.37a1.45 1.45 0 0 0 0-1.451l-2.42-4.191a1.46 1.46 0 0 0-1.259-.728h-1.582c-.52 0-1 .276-1.259.728l-5.678 9.838a1.45 1.45 0 0 0 0 1.452l.79 1.37c.26.448.74.727 1.26.727h1.582c.52 0 1-.275 1.26-.728z" fill="#082dff"/></svg>',
+  zhipu: '<svg viewBox="0 0 24 24"><path d="M11.991 23.503a.24.24 0 00-.244.248.24.24 0 00.244.249.24.24 0 00.245-.249.24.24 0 00-.22-.247l-.025-.001zM9.671 5.365a1.697 1.697 0 011.099 2.132l-.071.172-.016.04-.018.054c-.07.16-.104.32-.104.498-.035.71.47 1.279 1.186 1.314h.366c1.309.053 2.338 1.173 2.286 2.523-.052 1.332-1.152 2.38-2.478 2.327h-.174c-.715.018-1.274.64-1.239 1.368 0 .124.018.23.053.337.209.373.54.658.96.8.75.23 1.517-.125 1.9-.782l.018-.035c.402-.64 1.17-.96 1.92-.711.854.284 1.378 1.226 1.099 2.167a1.661 1.661 0 01-2.077 1.102 1.711 1.711 0 01-.907-.711l-.017-.035c-.2-.323-.463-.58-.851-.711l-.056-.018a1.646 1.646 0 00-1.954.746 1.66 1.66 0 01-1.065.764 1.677 1.677 0 01-1.989-1.279c-.209-.906.332-1.83 1.257-2.043a1.51 1.51 0 01.296-.035h.018c.68-.071 1.151-.622 1.116-1.333a1.307 1.307 0 00-.227-.693 2.515 2.515 0 01-.366-1.403 2.39 2.39 0 01.366-1.208c.14-.195.21-.444.227-.693.018-.71-.506-1.261-1.186-1.332l-.07-.018a1.43 1.43 0 01-.299-.07l-.05-.019a1.7 1.7 0 01-1.047-2.114 1.68 1.68 0 012.094-1.101zm-5.575 10.11c.26-.264.639-.367.994-.27.355.096.633.379.728.74.095.362-.007.748-.267 1.013-.402.41-1.053.41-1.455 0a1.062 1.062 0 010-1.482zm14.845-.294c.359-.09.738.024.992.297.254.274.344.665.237 1.025-.107.36-.396.634-.756.718-.551.128-1.1-.22-1.23-.781a1.05 1.05 0 01.757-1.26zm-.064-4.39c.314.32.49.753.49 1.206 0 .452-.176.886-.49 1.206-.315.32-.74.5-1.185.5-.444 0-.87-.18-1.184-.5a1.727 1.727 0 010-2.412 1.654 1.654 0 012.369 0zm-11.243.163c.364.484.447 1.128.218 1.691a1.665 1.665 0 01-2.188.923c-.855-.36-1.26-1.358-.907-2.228a1.68 1.68 0 011.33-1.038c.593-.08 1.183.169 1.547.652zm11.545-4.221c.368 0 .708.2.892.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.892.524c-.568 0-1.03-.47-1.03-1.048 0-.579.462-1.048 1.03-1.048zm-14.358 0c.368 0 .707.2.891.524.184.324.184.724 0 1.048a1.026 1.026 0 01-.891.524c-.569 0-1.03-.47-1.03-1.048 0-.579.461-1.048 1.03-1.048zm10.031-1.475c.925 0 1.675.764 1.675 1.706s-.75 1.705-1.675 1.705-1.674-.763-1.674-1.705c0-.942.75-1.706 1.674-1.706zm-2.626-.684c.362-.082.653-.356.761-.718a1.062 1.062 0 00-.238-1.028 1.017 1.017 0 00-.996-.294c-.547.14-.881.7-.752 1.257.13.558.675.907 1.225.783zm0 16.876c.359-.087.644-.36.75-.72a1.062 1.062 0 00-.237-1.019 1.018 1.018 0 00-.985-.301 1.037 1.037 0 00-.762.717c-.108.361-.017.754.239 1.028.245.263.606.377.953.305l.043-.01zM17.19 3.5a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64a.631.631 0 00-.628.64c0 .355.28.64.628.64zm-10.38 0a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64a.631.631 0 00-.628.64c0 .355.279.64.628.64zm-5.182 7.852a.631.631 0 00-.628.64c0 .354.28.639.628.639a.63.63 0 00.627-.606l.001-.034a.62.62 0 00-.628-.64zm5.182 9.13a.631.631 0 00-.628.64c0 .355.279.64.628.64a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm10.38.018a.631.631 0 00-.628.64c0 .355.28.64.628.64a.631.631 0 00.628-.64c0-.355-.279-.64-.628-.64zm5.182-9.148a.631.631 0 00-.628.64c0 .354.279.639.628.639a.631.631 0 00.628-.64c0-.355-.28-.64-.628-.64zm-.384-4.992a.24.24 0 00.244-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249c0 .142.122.249.244.249zM11.991.497a.24.24 0 00.245-.248A.24.24 0 0011.99 0a.24.24 0 00-.244.249c0 .133.108.236.223.247l.021.001zM2.011 6.36a.24.24 0 00.245-.249.24.24 0 00-.244-.249.24.24 0 00-.244.249.24.24 0 00.244.249zm0 11.263a.24.24 0 00-.243.248.24.24 0 00.244.249.24.24 0 00.244-.249.252.252 0 00-.244-.248zm19.995-.018a.24.24 0 00-.245.248.24.24 0 00.245.25.24.24 0 00.244-.25.252.252 0 00-.244-.248z" fill="#3859FF" fill-rule="nonzero"/></svg>',
+  grok: '<svg fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24"><path d="M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815"/></svg>',
+  ollama: '<svg fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24"><path d="M7.905 1.09c.216.085.411.225.588.41.295.306.544.744.734 1.263.191.522.315 1.1.362 1.68a5.054 5.054 0 012.049-.636l.051-.004c.87-.07 1.73.087 2.48.474.101.053.2.11.297.17.05-.569.172-1.134.36-1.644.19-.52.439-.957.733-1.264a1.67 1.67 0 01.589-.41c.257-.1.53-.118.796-.042.401.114.745.368 1.016.737.248.337.434.769.561 1.287.23.934.27 2.163.115 3.645l.053.04.026.019c.757.576 1.284 1.397 1.563 2.35.435 1.487.216 3.155-.534 4.088l-.018.021.002.003c.417.762.67 1.567.724 2.4l.002.03c.064 1.065-.2 2.137-.814 3.19l-.007.01.01.024c.472 1.157.62 2.322.438 3.486l-.006.039a.651.651 0 01-.747.536.648.648 0 01-.54-.742c.167-1.033.01-2.069-.48-3.123a.643.643 0 01.04-.617l.004-.006c.604-.924.854-1.83.8-2.72-.046-.779-.325-1.544-.8-2.273a.644.644 0 01.18-.886l.009-.006c.243-.159.467-.565.58-1.12a4.229 4.229 0 00-.095-1.974c-.205-.7-.58-1.284-1.105-1.683-.595-.454-1.383-.673-2.38-.61a.653.653 0 01-.632-.371c-.314-.665-.772-1.141-1.343-1.436a3.288 3.288 0 00-1.772-.332c-1.245.099-2.343.801-2.67 1.686a.652.652 0 01-.61.425c-1.067.002-1.893.252-2.497.703-.522.39-.878.935-1.066 1.588a4.07 4.07 0 00-.068 1.886c.112.558.331 1.02.582 1.269l.008.007c.212.207.257.53.109.785-.36.622-.629 1.549-.673 2.44-.05 1.018.186 1.902.719 2.536l.016.019a.643.643 0 01.095.69c-.576 1.236-.753 2.252-.562 3.052a.652.652 0 01-1.269.298c-.243-1.018-.078-2.184.473-3.498l.014-.035-.008-.012a4.339 4.339 0 01-.598-1.309l-.005-.019a5.764 5.764 0 01-.177-1.785c.044-.91.278-1.842.622-2.59l.012-.026-.002-.002c-.293-.418-.51-.953-.63-1.545l-.005-.024a5.352 5.352 0 01.093-2.49c.262-.915.777-1.701 1.536-2.269.06-.045.123-.09.186-.132-.159-1.493-.119-2.73.112-3.67.127-.518.314-.95.562-1.287.27-.368.614-.622 1.015-.737.266-.076.54-.059.797.042zm4.116 9.09c.936 0 1.8.313 2.446.855.63.527 1.005 1.235 1.005 1.94 0 .888-.406 1.58-1.133 2.022-.62.375-1.451.557-2.403.557-1.009 0-1.871-.259-2.493-.734-.617-.47-.963-1.13-.963-1.845 0-.707.398-1.417 1.056-1.946.668-.537 1.55-.849 2.485-.849zm0 .896a3.07 3.07 0 00-1.916.65c-.461.37-.722.835-.722 1.25 0 .428.21.829.61 1.134.455.347 1.124.548 1.943.548.799 0 1.473-.147 1.932-.426.463-.28.7-.686.7-1.257 0-.423-.246-.89-.683-1.256-.484-.405-1.14-.643-1.864-.643zm.662 1.21l.004.004c.12.151.095.37-.056.49l-.292.23v.446a.375.375 0 01-.376.373.375.375 0 01-.376-.373v-.46l-.271-.218a.347.347 0 01-.052-.49.353.353 0 01.494-.051l.215.172.22-.174a.353.353 0 01.49.051zm-5.04-1.919c.478 0 .867.39.867.871a.87.87 0 01-.868.871.87.87 0 01-.867-.87.87.87 0 01.867-.872zm8.706 0c.48 0 .868.39.868.871a.87.87 0 01-.868.871.87.87 0 01-.867-.87.87.87 0 01.867-.872zM7.44 2.3l-.003.002a.659.659 0 00-.285.238l-.005.006c-.138.189-.258.467-.348.832-.17.692-.216 1.631-.124 2.782.43-.128.899-.208 1.404-.237l.01-.001.019-.034c.046-.082.095-.161.148-.239.123-.771.022-1.692-.253-2.444-.134-.364-.297-.65-.453-.813a.628.628 0 00-.107-.09L7.44 2.3zm9.174.04l-.002.001a.628.628 0 00-.107.09c-.156.163-.32.45-.453.814-.29.794-.387 1.776-.23 2.572l.058.097.008.014h.03a5.184 5.184 0 011.466.212c.086-1.124.038-2.043-.128-2.722-.09-.365-.21-.643-.349-.832l-.004-.006a.659.659 0 00-.285-.239h-.004z"/></svg>',
+  groq: '<svg fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24"><path d="M12.036 2c-3.853-.035-7 3-7.036 6.781-.035 3.782 3.055 6.872 6.908 6.907h2.42v-2.566h-2.292c-2.407.028-4.38-1.866-4.408-4.23-.029-2.362 1.901-4.298 4.308-4.326h.1c2.407 0 4.358 1.915 4.365 4.278v6.305c0 2.342-1.944 4.25-4.323 4.279a4.375 4.375 0 01-3.033-1.252l-1.851 1.818A7 7 0 0012.029 22h.092c3.803-.056 6.858-3.083 6.879-6.816v-6.5C18.907 4.963 15.817 2 12.036 2z"/></svg>',
+  siliconflow: '<svg viewBox="0 0 24 24"><path clip-rule="evenodd" d="M22.956 6.521H12.522c-.577 0-1.044.468-1.044 1.044v3.13c0 .577-.466 1.044-1.043 1.044H1.044c-.577 0-1.044.467-1.044 1.044v4.174C0 17.533.467 18 1.044 18h10.434c.577 0 1.044-.467 1.044-1.043v-3.13c0-.578.466-1.044 1.043-1.044h9.391c.577 0 1.044-.467 1.044-1.044V7.565c0-.576-.467-1.044-1.044-1.044z" fill="#6E29F6" fill-rule="evenodd"/></svg>',
+  openrouter: '<svg fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24"><path d="M18.654 3.87a5.087 5.087 0 110 10.174L23.7 19.09c.64.641.187 1.737-.72 1.737H8.48a8.479 8.479 0 010-16.958h10.175zM8.479 7.26a5.087 5.087 0 100 10.176 5.087 5.087 0 000-10.175z"/></svg>',
+  third_party: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>'
+};
+
+function providerBrand(name, protocol, baseUrl, modelId) {
+  const txt = `${name || ''} ${modelId || ''} ${baseUrl || ''}`.toLowerCase();
+  const p = String(protocol || '').toLowerCase();
+  if (p === 'chatgpt_oauth' || /\b(chatgpt|openai|gpt-|o1-|o3-|o4-)\b/.test(txt) || /openai\.com|chatgpt\.com/.test(txt)) {
+    return { cls: 'chatgpt', svg: BRAND_ICONS.openai };
+  }
+  if (/\b(claude|anthropic)\b/.test(txt) || p === 'anthropic' || /anthropic\.com/.test(txt)) {
+    return { cls: 'claude', svg: BRAND_ICONS.claude };
+  }
+  if (/\b(gemini|google)\b/.test(txt) || p === 'gemini' || /googleapis\.com/.test(txt)) {
+    return { cls: 'gemini', svg: BRAND_ICONS.gemini };
+  }
+  if (/\bdeepseek\b/.test(txt) || /deepseek\.com/.test(txt)) {
+    return { cls: 'deepseek', svg: BRAND_ICONS.deepseek };
+  }
+  if (/\b(kimi|moonshot)\b/.test(txt) || /moonshot\.cn|kimi\.com/.test(txt)) {
+    return { cls: 'kimi', svg: BRAND_ICONS.kimi };
+  }
+  if (/\b(qwen|dashscope|tongyi)\b/.test(txt) || /dashscope\.aliyuncs\.com/.test(txt)) {
+    return { cls: 'qwen', svg: BRAND_ICONS.qwen };
+  }
+  if (/\b(glm|zhipu|chatglm)\b/.test(txt) || /bigmodel\.cn|zhipuai\.cn/.test(txt)) {
+    return { cls: 'zhipu', svg: BRAND_ICONS.zhipu };
+  }
+  if (/\b(grok|xai)\b/.test(txt) || /x\.ai/.test(txt)) {
+    return { cls: 'grok', svg: BRAND_ICONS.grok };
+  }
+  if (/\bollama\b/.test(txt) || p === 'ollama' || /127\.0\.0\.1:11434|localhost:11434/.test(txt)) {
+    return { cls: 'ollama', svg: BRAND_ICONS.ollama };
+  }
+  if (/\bgroq\b/.test(txt) || /groq\.com/.test(txt)) {
+    return { cls: 'chatgpt', svg: BRAND_ICONS.groq };
+  }
+  if (/\bsiliconflow\b/.test(txt) || /siliconflow\.cn/.test(txt)) {
+    return { cls: 'kimi', svg: BRAND_ICONS.siliconflow };
+  }
+  if (/\bopenrouter\b/.test(txt) || /openrouter\.ai/.test(txt)) {
+    return { cls: 'chatgpt', svg: BRAND_ICONS.openrouter };
+  }
+  return { cls: 'third-party', svg: BRAND_ICONS.third_party };
+}
+
+function estimatedTokens(session) {
+  return Math.max(80, Math.round((Number(session.steps_taken) || 0) * 520 + (Number(session.total_cost_usd) || 0) * 9000));
+}
+
+function providerCategory(provider) {
+  const name = String(provider.name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  let hostname = '';
+  try {
+    hostname = new URL(provider.base_url).hostname.toLowerCase();
+  } catch (_) {}
+
+  const isHost = domain => hostname === domain || hostname.endsWith(`.${domain}`);
+  if (provider.protocol === 'chatgpt_oauth' || /\b(chatgpt|openai)\b/.test(name) || isHost('openai.com') || isHost('chatgpt.com')) return 'chatgpt';
+  if (/\b(gemini|google)\b/.test(name) || isHost('generativelanguage.googleapis.com') || isHost('aiplatform.googleapis.com')) return 'gemini';
+  if (/\bdeepseek\b/.test(name) || isHost('deepseek.com')) return 'deepseek';
+  if (/\b(kimi|moonshot)\b/.test(name) || isHost('moonshot.cn') || isHost('kimi.com')) return 'kimi';
+  return 'third_party';
+}
+
 function stateDotClass(st) {
   const s = String(st || '').toLowerCase();
   if (s.includes('error') || s.includes('fail') || s.includes('block')) return 'danger';
   if (s.includes('pause') || s.includes('wait') || s.includes('takeover')) return 'warn';
   return 'ok';
+}
+
+function sessionDateKey(session) {
+  if (session.date_key) return String(session.date_key);
+  const raw = String(session.created_at || '');
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return raw.slice(0, 10);
+  const mmdd = raw.slice(0, 5);
+  return mmdd;
+}
+
+function renderWorkbenchAnalytics(todayCost) {
+  const sessions = state.sessions || [];
+  const tokenValues = sessions.map(estimatedTokens);
+  const totalTokens = tokenValues.reduce((sum, value) => sum + value, 0);
+  const now = new Date();
+  const fmtIso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const fmtMmDd = d => `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const todayIso = fmtIso(now);
+  const todayMmDd = fmtMmDd(now);
+  const matchesDay = (session, iso, mmdd) => {
+    const dk = sessionDateKey(session);
+    return dk.length === 10 ? dk === iso : dk === mmdd;
+  };
+  const todaySessions = sessions.filter(session => matchesDay(session, todayIso, todayMmDd));
+  const todayTokens = todaySessions.reduce((sum, session) => sum + estimatedTokens(session), 0);
+  document.getElementById('wbTodayTokens').textContent = todayTokens.toLocaleString();
+  document.getElementById('wbTodayTokensFoot').textContent = `${todaySessions.length} ${t('usageSessionsLbl')}`;
+  document.getElementById('wbTodayCost').textContent = `$${todayCost.toFixed(2)}`;
+  document.getElementById('wbActiveChannels').textContent = String(state.providers.filter(p => p.key_ready || p.is_local).length);
+  document.getElementById('wbActiveChannelsFoot').textContent = `${state.providers.length} ${t('wbProvidersTitle')}`;
+
+  const heatmap = document.getElementById('tokenHeatmap');
+  const days = [];
+  for (let offset = 29; offset >= 0; offset -= 1) {
+    const day = new Date(now);
+    day.setDate(now.getDate() - offset);
+    days.push({ iso: fmtIso(day), mmdd: fmtMmDd(day) });
+  }
+  const dayKeySet = new Set(days.map(d => d.iso));
+  const dayMmDdSet = new Set(days.map(d => d.mmdd));
+  const recent30Sessions = sessions.filter(s => {
+    const dk = sessionDateKey(s);
+    return dk.length === 10 ? dayKeySet.has(dk) : dayMmDdSet.has(dk);
+  });
+  document.getElementById('wbSessionCount').textContent = String(recent30Sessions.length);
+  const recent30Tokens = recent30Sessions.reduce((sum, s) => sum + estimatedTokens(s), 0);
+  document.getElementById('tokenWallTotal').textContent = `${(recent30Tokens || totalTokens).toLocaleString()} tokens`;
+
+  const buckets = days.map(d => sessions.filter(session => matchesDay(session, d.iso, d.mmdd)).reduce((sum, session) => sum + estimatedTokens(session), 0));
+  const max = Math.max(1, ...buckets);
+  heatmap.innerHTML = buckets.map((value, idx) => {
+    const level = value === 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((value / max) * 4)));
+    return `<span class="heat-cell" data-level="${level}" title="${days[idx].iso} · ${value.toLocaleString()} tokens"></span>`;
+  }).join('');
+
+  const modelMap = new Map();
+  sessions.forEach(session => {
+    const model = session.model_id || (state.providers[0] && state.providers[0].model_id) || '当前通道';
+    modelMap.set(model, (modelMap.get(model) || 0) + estimatedTokens(session));
+  });
+  const ranking = [...modelMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const maxModel = ranking[0] ? ranking[0][1] : 1;
+  document.getElementById('modelUsageCount').textContent = String(ranking.length);
+  document.getElementById('modelUsageList').innerHTML = ranking.length ? ranking.map(([model, value], index) => `
+    <div class="model-rank"><span class="model-rank-index">0${index + 1}</span><div class="model-rank-name"><div>${esc(model)}</div><div class="model-rank-bar"><span style="width:${Math.max(8, Math.round((value / maxModel) * 100))}%"></span></div></div><span class="model-rank-value">${value.toLocaleString()}</span></div>
+  `).join('') : `<div class="empty-state" style="padding:18px;"><p style="margin:0;">${esc(t('emptySessions'))}</p></div>`;
 }
 
 function renderAll() {
@@ -2399,44 +2994,31 @@ function renderAll() {
   // Sidebar today cost badge
   const todayCost = typeof state.today_cost_usd === 'number' ? state.today_cost_usd : 0;
   document.getElementById('navTodayCost').textContent = `${t('todaySpendPrefix')}$${todayCost.toFixed(2)}`;
+  renderWorkbenchAnalytics(todayCost);
 
   // Settings sync
   document.getElementById('setLang').value = state.language_pref;
   document.querySelectorAll('#themeSegment .seg-btn').forEach(b => {
     b.classList.toggle('active', b.dataset.themePref === state.theme_pref);
   });
-  document.getElementById('setDryRun').classList.toggle('on', state.default_dry_run);
+  document.getElementById('setTeachMode').classList.toggle('on', !!state.default_teach_mode);
+  document.getElementById('setVoiceHotkey').value = state.voice_hotkey || 'F8';
+  document.getElementById('setCancelHotkey').value = state.cancel_hotkey || 'ESC';
+  document.getElementById('cancelHotkeyDisplay').textContent = state.cancel_hotkey || 'ESC';
   document.getElementById('setJpeg').value = state.jpeg_quality;
   document.getElementById('setJpegVal').textContent = state.jpeg_quality;
   document.getElementById('dataDirText').textContent = state.data_dir;
   document.getElementById('logDirText').textContent = state.log_dir;
 
-  // Workbench mode segmented control
-  const activeWbMode = state.default_dry_run ? 'dry' : 'live';
-  document.querySelectorAll('#wbModeSegment .seg-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.wbMode === activeWbMode);
-  });
-
-  // Workbench voice chip
-  const v = state.voice;
-  const wbVoiceDot = document.getElementById('wbVoiceDot');
-  const wbVoiceText = document.getElementById('wbVoiceText');
-  if (v) {
-    if (v.engine === 'disabled') {
-      wbVoiceDot.className = 'dot';
-      wbVoiceText.textContent = t('voiceBadgeOff');
-    } else if (v.engine === 'model' && v.active_provider) {
-      wbVoiceDot.className = 'dot ok';
-      wbVoiceText.textContent = `${t('voiceBadgeModel')}${v.active_provider}`;
-    } else {
-      wbVoiceDot.className = 'dot ok';
-      wbVoiceText.textContent = t('voiceBadgeSys');
-    }
-  }
-
   // Workbench provider list + recent tasks
   document.getElementById('wbProviderCount').textContent = String(state.providers.length);
-  renderProviderRows(state.providers, document.getElementById('wbProviderList'), 'wb');
+  const wbProviderPages = Math.max(1, Math.ceil(state.providers.length / pageSize));
+  providerPage = Math.min(providerPage, wbProviderPages);
+  renderProviderRows(state.providers.slice((providerPage - 1) * pageSize, providerPage * pageSize), document.getElementById('wbProviderList'), 'wb');
+  renderPagination('wbProviderPagination', providerPage, wbProviderPages, page => {
+    providerPage = page;
+    renderAll();
+  });
 
   const ovRecent = document.getElementById('ovRecentList');
   if (state.sessions.length === 0) {
@@ -2459,6 +3041,13 @@ function renderAll() {
   renderPolicy();
   renderSessions();
   renderAudit(todayCost);
+
+  if (!state.onboarding_completed && !onboardingAutoShown) {
+    onboardingAutoShown = true;
+    openOnboarding(0);
+  } else if (onboardingOpen) {
+    renderOnboardingStep();
+  }
 }
 
 // Shared compact horizontal provider card renderer (CC Switch style)
@@ -2480,14 +3069,21 @@ function renderProviderRows(list, container, scope) {
       probeTags += `<span class="pill"><span class="dot danger"></span>Probe ✕</span>`;
     }
 
+    const isOAuth = p.protocol === 'chatgpt_oauth';
+    const loggingIn = oauthLoggingSet.has(p.name);
     const keyDot = p.key_ready ? 'ok' : 'warn';
-    const keyLabel = p.is_local ? t('keyLocal') : (p.key_ready ? t('keyReady') : t('keyMissing'));
+    const keyLabel = isOAuth
+      ? (p.key_ready
+          ? `${p.oauth_email || t('oauthAuthorized')}${p.oauth_plan ? ' · ' + p.oauth_plan : ''}`
+          : t('oauthNotAuthorized'))
+      : (p.is_local ? t('keyLocal') : (p.key_ready ? t('keyReady') : t('keyMissing')));
     const menuId = `more-${scope}-${idx}`;
+    const brand = providerBrand(p.name, p.protocol, p.base_url, p.model_id);
 
     return `
       <div class="provider-row ${p.is_active ? 'is-active' : ''}">
         <div class="provider-left">
-          <div class="proto-icon-box" aria-hidden="true">${protocolIconSvg(p.protocol, p.name)}</div>
+          <div class="brand-mark ${brand.cls}" aria-hidden="true">${brand.svg}</div>
           <div class="provider-info">
             <div class="provider-top">
               <span class="provider-name">${esc(p.name)}</span>
@@ -2500,6 +3096,8 @@ function renderProviderRows(list, container, scope) {
           </div>
         </div>
         <div class="provider-actions">
+          ${isOAuth && loggingIn && oauthAuthUrls[p.name] ? `<button class="btn btn-sm" type="button" data-action="oauth-copy-url" data-name="${esc(p.name)}">${esc(t('oauthCopyUrlBtn'))}</button>` : ''}
+          ${isOAuth && !p.key_ready ? `<button class="btn btn-sm" type="button" ${loggingIn ? 'disabled' : ''} data-action="oauth-login" data-name="${esc(p.name)}">${loggingIn ? `<span class="spinner"></span>` : esc(t('oauthLoginBtn'))}</button>` : ''}
           <button class="icon-ghost-btn" type="button" ${probing ? 'disabled' : ''} data-action="probe" data-name="${esc(p.name)}" title="${esc(probing ? t('probing') : t('probe'))}">
             ${probing ? '<span class="spinner"></span>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>'}
           </button>
@@ -2512,6 +3110,8 @@ function renderProviderRows(list, container, scope) {
             </button>
             <div class="more-menu" id="${menuId}">
               ${p.is_active ? '' : `<button class="more-item" type="button" data-action="activate" data-name="${esc(p.name)}">${esc(t('activate'))}</button>`}
+              ${isOAuth ? `<button class="more-item" type="button" data-action="oauth-login" data-name="${esc(p.name)}">${esc(p.key_ready ? t('oauthReloginBtn') : t('oauthLoginBtn'))}</button>` : ''}
+              ${isOAuth && p.key_ready ? `<button class="more-item" type="button" data-action="oauth-logout" data-name="${esc(p.name)}">${esc(t('oauthLogoutBtn'))}</button>` : ''}
               <button class="more-item" type="button" data-action="probe" data-name="${esc(p.name)}">${esc(t('probe'))}</button>
               <button class="more-item" type="button" data-action="edit" data-name="${esc(p.name)}">${esc(t('edit'))}</button>
               ${canDelete ? `<button class="more-item danger" type="button" data-action="delete" data-name="${esc(p.name)}">${esc(t('del'))}</button>` : ''}
@@ -2532,9 +3132,27 @@ function renderProvidersPage() {
   let filtered = state.providers;
   if (providerFilter === 'ready') filtered = state.providers.filter(p => p.key_ready);
   else if (providerFilter === 'local') filtered = state.providers.filter(p => p.is_local);
+  else if (providerFilter === 'all') filtered = [...state.providers];
+  else filtered = state.providers.filter(p => providerCategory(p) === providerFilter);
 
   document.getElementById('providerFilterCount').textContent = `${filtered.length} / ${state.providers.length}`;
-  renderProviderRows(filtered, document.getElementById('providerList'), 'prov');
+  const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+  providerPage = Math.min(providerPage, totalPages);
+  const pageItems = filtered.slice((providerPage - 1) * pageSize, providerPage * pageSize);
+  renderProviderRows(pageItems, document.getElementById('providerList'), 'prov');
+  renderPagination('providerPagination', providerPage, totalPages, page => { providerPage = page; renderProvidersPage(); });
+}
+
+function renderPagination(id, page, totalPages, onChange) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  if (totalPages <= 1) { el.innerHTML = ''; return; }
+  el.innerHTML = `<span class="pagination-label">${page} / ${totalPages}</span><button class="btn btn-sm" type="button" data-page-dir="prev" ${page <= 1 ? 'disabled' : ''}>‹</button><button class="btn btn-sm" type="button" data-page-dir="next" ${page >= totalPages ? 'disabled' : ''}>›</button>`;
+  el.onclick = e => {
+    const button = e.target.closest('[data-page-dir]');
+    if (!button || button.disabled) return;
+    onChange(Math.max(1, Math.min(totalPages, page + (button.dataset.pageDir === 'next' ? 1 : -1))));
+  };
 }
 
 function handleProviderContainerClick(e) {
@@ -2558,6 +3176,18 @@ function handleProviderContainerClick(e) {
   else if (action === 'probe') triggerProbe(name);
   else if (action === 'edit') openDrawer(name);
   else if (action === 'delete') post({ type: 'delete_provider', name });
+  else if (action === 'oauth-login') {
+    oauthLoggingSet.add(name);
+    if (state) {
+      renderProviderRows(state.providers, document.getElementById('wbProviderList'), 'wb');
+      renderProvidersPage();
+    }
+    post({ type: 'login_chatgpt_oauth', name });
+  }
+  else if (action === 'oauth-copy-url') {
+    copyTextToClipboard(oauthAuthUrls[name]);
+  }
+  else if (action === 'oauth-logout') post({ type: 'logout_chatgpt_oauth', name });
 }
 
 document.getElementById('providerList').addEventListener('click', handleProviderContainerClick);
@@ -2567,21 +3197,11 @@ document.getElementById('providerFilterSegment').addEventListener('click', (e) =
   const btn = e.target.closest('.seg-btn[data-filter]');
   if (!btn) return;
   providerFilter = btn.dataset.filter;
+  providerPage = 1;
   renderProvidersPage();
 });
 
 // Workbench controls
-document.getElementById('wbModeSegment').addEventListener('click', (e) => {
-  const btn = e.target.closest('.seg-btn[data-wb-mode]');
-  if (!btn) return;
-  const mode = btn.dataset.wbMode;
-  savePrefs({ default_dry_run: mode === 'dry' });
-});
-document.getElementById('wbVoiceLink').addEventListener('click', () => setPage('voice'));
-document.getElementById('btnWbProbeActive').addEventListener('click', () => {
-  if (state && state.active_provider) triggerProbe(state.active_provider);
-});
-document.getElementById('btnWbAddProvider').addEventListener('click', () => openDrawer(null));
 document.getElementById('btnAllSessions').addEventListener('click', () => setPage('sessions'));
 
 // Voice Recognition
@@ -2596,6 +3216,10 @@ function renderVoice() {
     b.classList.toggle('active', b.dataset.voiceMode === v.mode);
   });
   document.getElementById('voiceLangSelect').value = v.language || 'auto';
+  const live = document.getElementById('voiceLiveCollaboration');
+  live.disabled = !v.live_available;
+  live.checked = Boolean(v.live_available && v.live_collaboration);
+  document.getElementById('voiceLiveDescription').textContent = t(v.live_available ? 'voiceLiveDesc' : 'voiceLiveUnavailable');
 
   const headline = document.getElementById('voiceActiveHeadline');
   const statusPill = document.getElementById('voiceStatusPill');
@@ -2634,10 +3258,14 @@ function renderVoice() {
       <p>${esc(t('voiceEmptyDesc'))}</p>
       <button class="btn btn-primary btn-sm" type="button" data-voice-action="open-add">+ ${esc(t('addVoiceModel'))}</button>
     </div>`;
+    renderPagination('voicePagination', 1, 1, () => {});
     return;
   }
 
-  listEl.innerHTML = v.providers.map((vp, idx) => {
+  const totalVoicePages = Math.max(1, Math.ceil(v.providers.length / pageSize));
+  voicePage = Math.min(voicePage, totalVoicePages);
+  const visibleVoiceProviders = v.providers.slice((voicePage - 1) * pageSize, voicePage * pageSize);
+  listEl.innerHTML = visibleVoiceProviders.map((vp, idx) => {
     const isUsing = v.engine === 'model' && vp.is_active;
     const probing = voiceProbingSet.has(vp.name);
     const pr = voiceProbeCache[vp.name];
@@ -2654,11 +3282,12 @@ function renderVoice() {
     const keyDot = vp.key_ready ? 'ok' : 'warn';
     const keyLabel = vp.is_local ? t('keyLocal') : (vp.key_ready ? t('keyReady') : t('keyMissing'));
     const menuId = `more-voice-${idx}`;
+    const brand = providerBrand(vp.name, vp.protocol, vp.base_url, vp.model_id);
 
     return `
       <div class="provider-row ${isUsing ? 'is-active' : ''}">
         <div class="provider-left">
-          <div class="proto-icon-box" aria-hidden="true">${protocolIconSvg(vp.protocol, vp.name)}</div>
+          <div class="brand-mark ${brand.cls}" aria-hidden="true">${brand.svg}</div>
           <div class="provider-info">
             <div class="provider-top">
               <span class="provider-name">${esc(vp.name)}</span>
@@ -2693,6 +3322,7 @@ function renderVoice() {
       </div>
     `;
   }).join('');
+  renderPagination('voicePagination', voicePage, totalVoicePages, page => { voicePage = page; renderVoice(); });
 }
 
 document.getElementById('voiceProviderList').addEventListener('click', (e) => {
@@ -2740,6 +3370,10 @@ document.querySelectorAll('#voiceModeSegment .seg-btn').forEach(btn => {
   btn.addEventListener('click', () => post({ type: 'save_voice_settings', mode: btn.dataset.voiceMode }));
 });
 
+document.getElementById('voiceLiveCollaboration').addEventListener('change', e => {
+  post({ type: 'save_voice_settings', live_collaboration: e.target.checked });
+});
+
 document.getElementById('voiceLangSelect').addEventListener('change', (e) => {
   post({ type: 'save_voice_settings', language: e.target.value });
 });
@@ -2764,19 +3398,23 @@ function renderSkills() {
     </div>`;
     return;
   }
-  el.innerHTML = `<div class="skill-grid">${state.skills.map(sk => `
+  const skillPages = Math.max(1, Math.ceil(state.skills.length / 6));
+  skillPage = Math.min(skillPage, skillPages);
+  const skillPageItems = state.skills.slice((skillPage - 1) * 6, skillPage * 6);
+  el.innerHTML = `<div class="skill-grid">${skillPageItems.map(sk => `
     <div class="skill-card">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
         <strong>${esc(sk.name)}</strong>
         ${sk.require_confirmation ? `<span class="pill"><span class="dot warn"></span>${esc(t('skillConfirm'))}</span>` : `<span class="pill">${esc(sk.id)}</span>`}
       </div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">${esc(sk.description)}</div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${esc(sk.description)}</div>
       <div style="display:flex;flex-wrap:wrap;gap:5px;">
         ${(sk.triggers || []).map(tr => `<code class="mono">${esc(tr)}</code>`).join('')}
       </div>
-      <ol class="skill-steps">${(sk.steps || []).map(st => `<li>${esc(st)}</li>`).join('')}</ol>
+      <details style="margin-top:8px;"><summary style="cursor:pointer;color:var(--text-secondary);font-size:11.5px;">${(sk.steps || []).length} steps</summary><ol class="skill-steps">${(sk.steps || []).map(st => `<li>${esc(st)}</li>`).join('')}</ol></details>
     </div>
-  `).join('')}</div>`;
+  `).join('')}</div><div id="skillsPagination" class="pagination"></div>`;
+  renderPagination('skillsPagination', skillPage, skillPages, page => { skillPage = page; renderSkills(); });
 }
 
 document.getElementById('skillsContainer').addEventListener('click', (e) => {
@@ -2796,9 +3434,13 @@ function renderSessions() {
   const tbody = document.getElementById('sessionsBody');
   if (!state.sessions || state.sessions.length === 0) {
     tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--muted);padding:26px;">${esc(t('emptySessions'))}</td></tr>`;
+    renderPagination('sessionsPagination', 1, 1, () => {});
   } else {
-    tbody.innerHTML = state.sessions.map(s => `
-      <tr>
+    const totalPages = Math.max(1, Math.ceil(state.sessions.length / pageSize));
+    sessionsPage = Math.min(sessionsPage, totalPages);
+    const rows = state.sessions.slice((sessionsPage - 1) * pageSize, sessionsPage * pageSize);
+    tbody.innerHTML = rows.map((s, index) => `
+      <tr class="session-row" data-session-index="${(sessionsPage - 1) * pageSize + index}">
         <td class="num" style="white-space:nowrap;color:var(--muted);">${esc(s.created_at)}</td>
         <td>${esc(s.instruction)}</td>
         <td><span class="pill"><span class="dot ${stateDotClass(s.final_state)}"></span>${esc(s.final_state)}</span></td>
@@ -2806,26 +3448,146 @@ function renderSessions() {
         <td class="num">$${s.total_cost_usd.toFixed(4)}</td>
       </tr>
     `).join('');
+    renderPagination('sessionsPagination', sessionsPage, totalPages, page => { sessionsPage = page; renderSessions(); });
   }
+  const totalTokens = (state.sessions || []).reduce((sum, session) => sum + estimatedTokens(session), 0);
+  document.getElementById('usageTokensVal').textContent = totalTokens.toLocaleString();
+}
+
+function renderSessionStepListHtml(events, limit) {
+  if (!events) {
+    return `<div style="font-size:11.5px;color:var(--muted);padding:6px 0;">${esc(t('sessionStepsLoading'))}</div>`;
+  }
+  if (events.length === 0) {
+    return `<div style="font-size:11.5px;color:var(--muted);padding:6px 0;">${esc(t('sessionStepsEmpty'))}</div>`;
+  }
+  const slice = limit ? events.slice(0, limit) : events;
+  return `<div class="session-step-list">${slice.map((ev, i) => `
+    <div class="session-step-item">
+      <span class="session-step-idx">#${i + 1}</span>
+      <span class="session-step-time">${esc(ev.timestamp)}</span>
+      <span class="pill"><span class="dot ${stateDotClass(ev.category)}"></span>${esc(ev.category)}</span>
+      ${ev.target_app ? `<span class="pill">${esc(ev.target_app)}</span>` : ''}
+      <span class="session-step-body">${esc(ev.summary)}</span>
+      ${typeof ev.cost_usd === 'number' && ev.cost_usd > 0 ? `<span class="num" style="font-size:11px;color:var(--muted);">$${ev.cost_usd.toFixed(4)}</span>` : ''}
+    </div>
+  `).join('')}</div>${limit && events.length > limit ? `<div style="font-size:11px;color:var(--muted);margin-top:6px;">+${events.length - limit} …</div>` : ''}`;
+}
+
+function buildInlineSessionDetailHtml(session, sessionIdx) {
+  const sid = session.id || '';
+  const events = sid ? sessionDetailCache[sid] : [];
+  return `<td colspan="5"><div class="session-detail">
+    <div><strong>Token</strong>${estimatedTokens(session).toLocaleString()}</div>
+    <div><strong>费用</strong>$${session.total_cost_usd.toFixed(4)}</div>
+    <div><strong>步数</strong>${session.steps_taken}</div>
+    <div><strong>摘要</strong>${esc(session.summary || '—')}</div>
+    <div><strong>时间</strong>${esc(session.created_at)}</div>
+    <div><strong>状态</strong>${esc(session.final_state)}</div>
+    <div class="session-detail-steps">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+        <strong>${esc(t('sessionStepsTitle'))}</strong>
+        <button class="btn btn-sm" type="button" data-open-session-detail="${sessionIdx}">查看完整详情</button>
+      </div>
+      ${renderSessionStepListHtml(events, 5)}
+    </div>
+  </div></td>`;
+}
+
+function requestSessionDetail(session) {
+  if (!session || !session.id) return;
+  if (sessionDetailCache[session.id] || sessionDetailLoading.has(session.id)) return;
+  sessionDetailLoading.add(session.id);
+  post({ type: 'get_session_detail', session_id: session.id });
+}
+
+document.getElementById('sessionsBody').addEventListener('click', e => {
+  if (e.target.closest('[data-open-session-detail]')) {
+    const detailButton = e.target.closest('[data-open-session-detail]');
+    const session = state && state.sessions && state.sessions[Number(detailButton.dataset.openSessionDetail)];
+    if (session) openSessionDetail(session);
+    return;
+  }
+  const row = e.target.closest('.session-row');
+  if (!row || !state || !state.sessions) return;
+  const sessionIdx = Number(row.dataset.sessionIndex);
+  const session = state.sessions[sessionIdx];
+  if (!session) return;
+  const next = row.nextElementSibling;
+  if (next && next.classList.contains('session-detail-row')) { next.remove(); return; }
+  const detail = document.createElement('tr');
+  detail.className = 'session-detail-row';
+  detail.dataset.sessionId = session.id || '';
+  detail.dataset.sessionIndex = String(sessionIdx);
+  detail.innerHTML = buildInlineSessionDetailHtml(session, sessionIdx);
+  row.after(detail);
+  requestSessionDetail(session);
+});
+
+document.getElementById('sessionsBody').addEventListener('dblclick', e => {
+  const row = e.target.closest('.session-row');
+  if (!row || !state || !state.sessions) return;
+  const session = state.sessions[Number(row.dataset.sessionIndex)];
+  if (!session) return;
+  openSessionDetail(session);
+});
+
+function renderSessionDetailDrawer(session) {
+  const sid = session.id || '';
+  const events = sid ? sessionDetailCache[sid] : [];
+  document.getElementById('detailDrawerTitle').textContent = '会话用量详情';
+  document.getElementById('detailDrawerBody').innerHTML = `
+    <div class="card"><div class="card-title">${esc(session.instruction)}</div><div class="setting-desc">${esc(session.created_at)}</div></div>
+    <div class="setting-group">
+      <div class="setting-group-title">用量汇总</div>
+      <div class="list-box">
+        <div class="setting-row"><span class="setting-label">估算 Token</span><code class="mono">${estimatedTokens(session).toLocaleString()}</code></div>
+        <div class="setting-row"><span class="setting-label">估算费用</span><code class="mono">$${session.total_cost_usd.toFixed(4)}</code></div>
+        <div class="setting-row"><span class="setting-label">执行步数</span><code class="mono">${session.steps_taken}</code></div>
+        <div class="setting-row"><span class="setting-label">最终状态</span><span class="pill"><span class="dot ${stateDotClass(session.final_state)}"></span>${esc(session.final_state)}</span></div>
+      </div>
+    </div>
+    <div class="card" style="margin-bottom:16px;"><div class="card-title">执行摘要</div><div style="font-size:12.5px;color:var(--text-secondary);line-height:1.6;">${esc(session.summary || '—')}</div></div>
+    <div class="setting-group">
+      <div class="setting-group-title">${esc(t('sessionStepsTitle'))}${events ? ` (${events.length})` : ''}</div>
+      ${renderSessionStepListHtml(events, 0)}
+    </div>`;
+}
+
+function openSessionDetail(session) {
+  activeDetailSessionId = session.id || null;
+  renderSessionDetailDrawer(session);
+  requestSessionDetail(session);
+  document.getElementById('detailDrawer').classList.add('open');
+  document.getElementById('detailDrawer').setAttribute('aria-hidden', 'false');
+  document.getElementById('drawerBackdrop').classList.add('open');
 }
 
 function renderAudit(todayCost) {
   document.getElementById('usageTodayVal').textContent = `$${todayCost.toFixed(4)}`;
   document.getElementById('usageTotalVal').textContent = `$${(state.total_cost_usd || 0).toFixed(4)}`;
   document.getElementById('usageSessionsVal').textContent = String((state.sessions || []).length);
+  document.getElementById('auditUsageTodayVal').textContent = `$${todayCost.toFixed(4)}`;
+  document.getElementById('auditUsageTotalVal').textContent = `$${(state.total_cost_usd || 0).toFixed(4)}`;
+  document.getElementById('auditUsageSessionsVal').textContent = String((state.sessions || []).length);
   document.getElementById('usageAuditVal').textContent = String((state.audit_events || []).length);
 
   const auditEl = document.getElementById('auditList');
   if (!state.audit_events || state.audit_events.length === 0) {
     auditEl.innerHTML = `<div class="empty-state" style="padding:24px;"><p style="margin:0;">${esc(t('emptyAudit'))}</p></div>`;
+    renderPagination('auditPagination', 1, 1, () => {});
   } else {
-    auditEl.innerHTML = state.audit_events.map(ev => `
+    const totalPages = Math.max(1, Math.ceil(state.audit_events.length / pageSize));
+    auditPage = Math.min(auditPage, totalPages);
+    const events = state.audit_events.slice((auditPage - 1) * pageSize, auditPage * pageSize);
+    auditEl.innerHTML = events.map(ev => `
       <div class="tl-item">
         <span class="tl-time">${esc(ev.timestamp)}</span>
         <span class="pill"><span class="dot ${stateDotClass(ev.category)}"></span>${esc(ev.category)}</span>
         <span style="flex:1;font-size:12.5px;">${esc(ev.summary)}</span>
       </div>
     `).join('');
+    renderPagination('auditPagination', auditPage, totalPages, page => { auditPage = page; renderAudit(todayCost); });
   }
 }
 
@@ -2840,22 +3602,83 @@ function triggerProbe(name) {
 
 // Drawers
 function closeAllDrawers() {
-  document.getElementById('providerDrawer').classList.remove('open');
-  document.getElementById('voiceDrawer').classList.remove('open');
+  ['providerDrawer', 'voiceDrawer', 'detailDrawer'].forEach(id => {
+    const drawer = document.getElementById(id);
+    drawer.classList.remove('open');
+    drawer.setAttribute('aria-hidden', 'true');
+  });
   document.getElementById('drawerBackdrop').classList.remove('open');
+}
+
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') closeAllDrawers();
+});
+
+function syncDrawerAuthMode() {
+  const isOAuth = drawerAuthMode === 'chatgpt_oauth';
+  document.getElementById('protocolField').classList.toggle('is-hidden', isOAuth);
+  document.getElementById('fUrl').readOnly = false;
+  document.getElementById('fUrl').closest('.field').classList.toggle('is-hidden', isOAuth);
+  document.getElementById('fModel').closest('.field').classList.toggle('is-hidden', isOAuth);
+  document.getElementById('apiKeySection').style.display = isOAuth ? 'none' : 'block';
+  document.getElementById('oauthAuthPanel').style.display = isOAuth ? 'block' : 'none';
+  document.getElementById('btnFetchModels').disabled = !isOAuth && !document.getElementById('fApiKey').value.trim();
+  if (!isOAuth) return;
+
+  const curName = document.getElementById('fName').value.trim() || 'chatgpt';
+  const existing = state ? state.providers.find(p => p.name.toLowerCase() === curName.toLowerCase()) : null;
+  const loggedIn = !!(existing && existing.protocol === 'chatgpt_oauth' && existing.key_ready);
+  const loggingIn = oauthLoggingSet.has(curName);
+
+  const pill = document.getElementById('drawerOAuthStatusPill');
+  const statusTxt = pill.querySelector('span:last-child');
+  const dot = pill.querySelector('.dot');
+  dot.className = 'dot ' + (loggedIn ? 'ok' : 'warn');
+  statusTxt.textContent = loggedIn
+    ? `${t('oauthAuthorized')}${existing.oauth_email ? ' · ' + existing.oauth_email : ''}${existing.oauth_plan ? ' (' + existing.oauth_plan + ')' : ''}`
+    : t('oauthNotAuthorized');
+
+  const btnLogin = document.getElementById('btnChatGptLogin');
+  btnLogin.disabled = loggingIn;
+  btnLogin.innerHTML = loggingIn
+    ? `<span class="spinner"></span> ${esc(t('oauthLoggingBtn'))}`
+    : esc(loggedIn ? t('oauthReloginBtn') : t('oauthLoginBtn'));
+
+  const activeUrl = oauthAuthUrls[curName] || '';
+  const btnCopy = document.getElementById('btnCopyOAuthUrl');
+  const urlBox = document.getElementById('oauthUrlBox');
+  const urlPrev = document.getElementById('oauthUrlPreview');
+  btnCopy.style.display = activeUrl ? 'inline-flex' : 'none';
+  urlBox.style.display = activeUrl ? 'block' : 'none';
+  urlPrev.value = activeUrl;
+
+  document.getElementById('btnChatGptLogout').style.display = loggedIn ? 'inline-flex' : 'none';
+}
+
+function normalizeEditableProtocol(raw) {
+  const p = String(raw || '').toLowerCase();
+  if (p === 'openai_responses') return 'openai_responses';
+  if (p === 'anthropic') return 'anthropic';
+  if (p === 'gemini' || p === 'genai' || p === 'google_genai') return 'gemini';
+  return 'openai_chat';
 }
 
 function openDrawer(editName) {
   closeAllDrawers();
   const existing = editName && state ? state.providers.find(p => p.name === editName) : null;
+  drawerAuthMode = existing && existing.protocol === 'chatgpt_oauth' ? 'chatgpt_oauth' : 'api_key';
   document.getElementById('drawerTitle').textContent = existing ? t('drawerEditTitle') : t('drawerAddTitle');
   document.getElementById('fName').value = existing ? existing.name : '';
-  document.getElementById('fProto').value = existing ? existing.protocol : 'openai_chat';
+  document.getElementById('fProto').value = existing ? normalizeEditableProtocol(existing.protocol) : 'openai_chat';
   document.getElementById('fUrl').value = existing ? existing.base_url : '';
   document.getElementById('fModel').value = existing ? existing.model_id : '';
   document.getElementById('fKeyName').value = existing ? existing.key_name : '';
   document.getElementById('fApiKey').value = '';
+  document.getElementById('btnFetchModels').disabled = !(existing && existing.key_ready);
+  document.getElementById('providerPreset').value = existing && existing.protocol === 'chatgpt_oauth' ? 'chatgpt_oauth' : '';
+  syncDrawerAuthMode();
   document.getElementById('providerDrawer').classList.add('open');
+  document.getElementById('providerDrawer').setAttribute('aria-hidden', 'false');
   document.getElementById('drawerBackdrop').classList.add('open');
 }
 
@@ -2870,7 +3693,9 @@ function openVoiceDrawer(editName) {
   document.getElementById('vModel').value = existing ? existing.model_id : '';
   document.getElementById('vKeyName').value = existing ? existing.key_name : '';
   document.getElementById('vApiKey').value = '';
+  document.getElementById('vUrl').readOnly = !!existing && !existing.is_local;
   document.getElementById('voiceDrawer').classList.add('open');
+  document.getElementById('voiceDrawer').setAttribute('aria-hidden', 'false');
   document.getElementById('drawerBackdrop').classList.add('open');
 }
 
@@ -2878,18 +3703,82 @@ document.getElementById('btnCloseDrawer').addEventListener('click', closeAllDraw
 document.getElementById('btnCancelDrawer').addEventListener('click', closeAllDrawers);
 document.getElementById('btnCloseVoiceDrawer').addEventListener('click', closeAllDrawers);
 document.getElementById('btnCancelVoiceDrawer').addEventListener('click', closeAllDrawers);
+document.getElementById('btnCloseDetailDrawer').addEventListener('click', closeAllDrawers);
+document.getElementById('btnCloseDetailDrawerFoot').addEventListener('click', closeAllDrawers);
 document.getElementById('drawerBackdrop').addEventListener('click', closeAllDrawers);
 
-document.querySelectorAll('[data-preset]').forEach(btn => {
-  btn.addEventListener('click', () => {
-    const p = PRESETS[btn.dataset.preset];
-    if (!p) return;
-    document.getElementById('fName').value = p.name;
-    document.getElementById('fProto').value = p.protocol;
-    document.getElementById('fUrl').value = p.base_url;
-    document.getElementById('fModel').value = p.model_id;
-    document.getElementById('fKeyName').value = p.key_name;
+document.getElementById('providerPreset').addEventListener('change', e => {
+  const key = e.target.value;
+  if (!key) {
+    drawerAuthMode = 'api_key';
+    syncDrawerAuthMode();
+    return;
+  }
+  const p = PRESETS[key];
+  if (!p) return;
+  drawerAuthMode = p.protocol === 'chatgpt_oauth' ? 'chatgpt_oauth' : 'api_key';
+  document.getElementById('fName').value = p.name;
+  if (p.protocol !== 'chatgpt_oauth') {
+    document.getElementById('fProto').value = normalizeEditableProtocol(p.protocol);
+  }
+  document.getElementById('fUrl').value = p.base_url;
+  document.getElementById('fModel').value = p.model_id;
+  document.getElementById('fKeyName').value = p.key_name;
+  document.getElementById('fApiKey').value = '';
+  document.getElementById('btnFetchModels').disabled = p.protocol !== 'chatgpt_oauth';
+  syncDrawerAuthMode();
+});
+
+document.getElementById('fApiKey').addEventListener('input', e => {
+  document.getElementById('btnFetchModels').disabled = e.target.value.trim().length === 0;
+});
+
+document.getElementById('fProto').addEventListener('change', () => {
+  syncDrawerAuthMode();
+});
+
+function fillModelPicker(kind) {
+  const isVoice = kind === 'voice';
+  const picker = document.getElementById(isVoice ? 'voiceModelPicker' : 'modelPicker');
+  const protocol = document.getElementById(isVoice ? 'vProto' : 'fProto').value;
+  const name = document.getElementById(isVoice ? 'vName' : 'fName').value.toLowerCase();
+  const source = isVoice
+    ? (name.includes('groq') ? ['whisper-large-v3-turbo'] : name.includes('sensevoice') ? ['FunAudioLLM/SenseVoiceSmall'] : ['gpt-4o-mini-transcribe', 'whisper-1', 'whisper-large-v3-turbo'])
+    : (name.includes('gemini') ? ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'] : name.includes('deepseek') ? ['deepseek-chat', 'deepseek-reasoner'] : name.includes('kimi') || name.includes('moonshot') ? ['moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k'] : protocol === 'anthropic' ? ['claude-sonnet-4-20250514', 'claude-3-7-sonnet-latest'] : ['gpt-4.1', 'gpt-4.1-mini', 'gpt-4o-mini']);
+  picker.innerHTML = source.map(model => `<label class="model-option"><input type="checkbox" value="${esc(model)}" />${esc(model)}</label>`).join('');
+  picker.classList.add('open');
+  picker.querySelectorAll('input').forEach(input => input.addEventListener('change', () => {
+    const selected = [...picker.querySelectorAll('input:checked')].map(item => item.value);
+    document.getElementById(isVoice ? 'vModel' : 'fModel').value = selected.join(', ');
+  }));
+}
+
+document.getElementById('btnFetchModels').addEventListener('click', () => fillModelPicker('provider'));
+document.getElementById('btnFetchVoiceModels').addEventListener('click', () => fillModelPicker('voice'));
+
+document.getElementById('btnChatGptLogin').addEventListener('click', () => {
+  const name = document.getElementById('fName').value.trim() || 'chatgpt';
+  document.getElementById('fName').value = name;
+  oauthLoggingSet.add(name);
+  syncDrawerAuthMode();
+  post({
+    type: 'login_chatgpt_oauth',
+    name,
+    base_url: document.getElementById('fUrl').value.trim() || 'https://api.openai.com/v1',
+    model_id: document.getElementById('fModel').value.trim() || 'gpt-4.1',
+    key_name: document.getElementById('fKeyName').value.trim() || `SWOOP_CHATGPT_OAUTH_${name.toUpperCase().replace(/-/g, '_')}`
   });
+});
+
+document.getElementById('btnCopyOAuthUrl').addEventListener('click', () => {
+  const name = document.getElementById('fName').value.trim() || 'chatgpt';
+  copyTextToClipboard(oauthAuthUrls[name]);
+});
+
+document.getElementById('btnChatGptLogout').addEventListener('click', () => {
+  const name = document.getElementById('fName').value.trim() || 'chatgpt';
+  post({ type: 'logout_chatgpt_oauth', name });
+  setTimeout(syncDrawerAuthMode, 80);
 });
 
 document.querySelectorAll('[data-voice-preset]').forEach(btn => {
@@ -2904,27 +3793,35 @@ document.querySelectorAll('[data-voice-preset]').forEach(btn => {
   });
 });
 
+document.getElementById('vProto').addEventListener('change', () => {
+  const official = document.getElementById('vName').value.toLowerCase().includes('openai') || document.getElementById('vName').value.toLowerCase().includes('groq');
+  document.getElementById('vUrl').readOnly = official;
+});
+
 document.getElementById('btnSubmitProvider').addEventListener('click', () => {
+  const providerName = document.getElementById('fName').value.trim() || 'provider';
+  const proto = drawerAuthMode === 'chatgpt_oauth' ? 'chatgpt_oauth' : document.getElementById('fProto').value;
   post({
     type: 'save_provider',
-    name: document.getElementById('fName').value,
-    protocol: document.getElementById('fProto').value,
+    name: providerName,
+    protocol: proto,
     base_url: document.getElementById('fUrl').value,
     model_id: document.getElementById('fModel').value,
-    key_name: document.getElementById('fKeyName').value,
+    key_name: document.getElementById('fKeyName').value || `SWOOP_${providerName.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`,
     api_key: document.getElementById('fApiKey').value
   });
   closeAllDrawers();
 });
 
 document.getElementById('btnSubmitVoiceProvider').addEventListener('click', () => {
+  const voiceName = document.getElementById('vName').value.trim() || 'voice-model';
   post({
     type: 'save_voice_provider',
-    name: document.getElementById('vName').value,
+    name: voiceName,
     protocol: document.getElementById('vProto').value,
     base_url: document.getElementById('vUrl').value,
     model_id: document.getElementById('vModel').value,
-    key_name: document.getElementById('vKeyName').value,
+    key_name: document.getElementById('vKeyName').value || `SWOOP_${voiceName.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`,
     api_key: document.getElementById('vApiKey').value
   });
   closeAllDrawers();
@@ -2941,8 +3838,225 @@ document.querySelectorAll('#themeSegment .seg-btn').forEach(btn => {
   btn.addEventListener('click', () => savePrefs({ theme: btn.dataset.themePref }));
 });
 
-document.getElementById('setDryRun').addEventListener('click', () => {
-  if (state) savePrefs({ default_dry_run: !state.default_dry_run });
+document.getElementById('setTeachMode').addEventListener('click', () => {
+  if (state) savePrefs({ default_teach_mode: !state.default_teach_mode });
+});
+
+document.getElementById('setVoiceHotkey').addEventListener('change', e => savePrefs({ voice_hotkey: e.target.value }));
+document.getElementById('setCancelHotkey').addEventListener('change', e => savePrefs({ cancel_hotkey: e.target.value }));
+
+document.getElementById('btnReplayTutorial').addEventListener('click', () => {
+  openOnboarding(0);
+});
+
+// Skippable Step-by-Step Onboarding Tutorial
+function openOnboarding(step) {
+  onboardingOpen = true;
+  onboardingStep = Math.max(0, Math.min(3, step || 0));
+  document.getElementById('onboardBackdrop').classList.add('open');
+  document.getElementById('onboardBackdrop').setAttribute('aria-hidden', 'false');
+  renderOnboardingStep();
+}
+
+function closeOnboarding(markDone, openCmdAfter) {
+  onboardingOpen = false;
+  document.getElementById('onboardBackdrop').classList.remove('open');
+  document.getElementById('onboardBackdrop').setAttribute('aria-hidden', 'true');
+  if (markDone && state && !state.onboarding_completed) {
+    savePrefs({ onboarding_completed: true });
+  }
+  if (openCmdAfter) {
+    post({ type: 'open_command_palette' });
+  }
+}
+
+function renderOnboardingStep() {
+  if (!state) return;
+  document.getElementById('onboardStepBadge').textContent = `${onboardingStep + 1} / 4`;
+  document.querySelectorAll('#onboardPips .onboard-step-pip').forEach((pip, idx) => {
+    pip.classList.toggle('done', idx < onboardingStep);
+    pip.classList.toggle('active', idx === onboardingStep);
+  });
+
+  const btnPrev = document.getElementById('btnObPrev');
+  const btnNext = document.getElementById('btnObNext');
+  btnPrev.style.display = onboardingStep === 0 ? 'none' : 'inline-flex';
+  btnNext.textContent = onboardingStep === 3 ? t('obFinish') : t('obNext');
+
+  const body = document.getElementById('onboardBody');
+  const activeProv = state.providers.find(p => p.is_active) || state.providers[0];
+
+  if (onboardingStep === 0) {
+    body.innerHTML = `
+      <h3 class="onboard-title">${esc(t('obStep1Title'))}</h3>
+      <p class="onboard-desc">${esc(t('obStep1Desc'))}</p>
+      <div class="onboard-card">
+        <div class="onboard-card-row">
+          <div>
+            <div style="font-size:13px;font-weight:580;">${esc(t('langLabel'))}</div>
+            <div style="font-size:11.5px;color:var(--muted);">${esc(t('langDesc'))}</div>
+          </div>
+          <select id="obLangSel" style="width:180px;">
+            <option value="auto" ${state.language_pref === 'auto' ? 'selected' : ''}>${esc(t('langAuto'))}</option>
+            <option value="zh-CN" ${state.language_pref === 'zh-CN' ? 'selected' : ''}>简体中文</option>
+            <option value="zh-TW" ${state.language_pref === 'zh-TW' ? 'selected' : ''}>繁體中文</option>
+            <option value="en-US" ${state.language_pref === 'en-US' ? 'selected' : ''}>English (US)</option>
+            <option value="ja-JP" ${state.language_pref === 'ja-JP' ? 'selected' : ''}>日本語</option>
+          </select>
+        </div>
+      </div>
+      <div class="onboard-card">
+        <div class="onboard-card-row">
+          <div>
+            <div style="font-size:13px;font-weight:580;">${esc(t('themeLabel'))}</div>
+            <div style="font-size:11.5px;color:var(--muted);">${esc(t('themeDesc'))}</div>
+          </div>
+          <div class="segmented">
+            <button class="seg-btn ${state.theme_pref === 'dark' ? 'active' : ''}" data-ob-theme="dark" type="button">${esc(t('themeDark'))}</button>
+            <button class="seg-btn ${state.theme_pref === 'light' ? 'active' : ''}" data-ob-theme="light" type="button">${esc(t('themeLight'))}</button>
+            <button class="seg-btn ${state.theme_pref === 'system' ? 'active' : ''}" data-ob-theme="system" type="button">${esc(t('themeSystem'))}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (onboardingStep === 1) {
+    const ready = activeProv && activeProv.key_ready;
+    const probing = activeProv && probingSet.has(activeProv.name);
+    const pr = activeProv ? probeCache[activeProv.name] : null;
+    body.innerHTML = `
+      <h3 class="onboard-title">${esc(t('obStep2Title'))}</h3>
+      <p class="onboard-desc">${esc(t('obStep2Desc'))}</p>
+      <div class="onboard-card">
+        <div class="onboard-card-row">
+          <div>
+            <div style="font-size:11.5px;color:var(--muted);margin-bottom:3px;">${esc(t('obStep2StatusLbl'))}</div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:13.5px;">${esc(activeProv ? activeProv.name : state.active_provider)}</strong>
+              <span class="pill"><span class="dot ${ready ? 'ok' : 'warn'}"></span>${esc(ready ? (activeProv.is_local ? t('keyLocal') : t('keyReady')) : t('keyMissing'))}</span>
+              ${pr && pr.ok ? `<span class="pill num"><span class="dot ok"></span>${pr.latency_ms} ms</span>` : ''}
+            </div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${esc(activeProv ? `${activeProv.model_id} · ${activeProv.base_url}` : '')}</div>
+          </div>
+          ${activeProv ? `<button class="btn btn-sm" type="button" data-ob-probe="${esc(activeProv.name)}" ${probing ? 'disabled' : ''}>${probing ? esc(t('probing')) : esc(t('probe'))}</button>` : ''}
+        </div>
+      </div>
+      <div class="presets" style="margin-top:10px;margin-bottom:4px;">
+        <button class="preset-chip" type="button" data-ob-preset="chatgpt_oauth">${esc(t('presetChatGptOAuth'))}</button>
+        <button class="preset-chip" type="button" data-ob-preset="openai">OpenAI API</button>
+        <button class="preset-chip" type="button" data-ob-preset="anthropic">Anthropic</button>
+        <button class="preset-chip" type="button" data-ob-preset="deepseek">DeepSeek</button>
+        <button class="preset-chip" type="button" data-ob-preset="ollama">Ollama</button>
+        <button class="preset-chip" type="button" data-ob-edit-active="1">${esc(t('obStep2OpenCustom'))}</button>
+      </div>
+    `;
+  } else if (onboardingStep === 2) {
+    const isTeach = !!state.default_teach_mode;
+    body.innerHTML = `
+      <h3 class="onboard-title">${esc(t('obStep3Title'))}</h3>
+      <p class="onboard-desc">${esc(t('obStep3Desc'))}</p>
+      <div class="onboard-grid">
+        <button class="onboard-choice ${!isTeach ? 'active' : ''}" type="button" data-ob-mode="live">
+          <strong>${esc(t('modeSegLive'))}</strong>
+          <span>${esc(t('obStep3LiveDesc'))}</span>
+        </button>
+        <button class="onboard-choice ${isTeach ? 'active' : ''}" type="button" data-ob-mode="teach">
+          <strong>${esc(t('modeSegTeach'))}</strong>
+          <span>${esc(t('obStep3TeachDesc'))}</span>
+        </button>
+      </div>
+      <div class="onboard-card" style="margin-top:12px;">
+        <div class="onboard-card-row">
+          <div style="flex:1;min-width:220px;">
+            <div style="font-size:13px;font-weight:580;">${esc(t('obStep3VoiceCard'))}</div>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${esc(lastMicSummary || t('obStep3VoiceHint'))}</div>
+          </div>
+          <button class="btn btn-sm" type="button" id="btnObTestMic" ${testingMic ? 'disabled' : ''}>${testingMic ? esc(t('testingMic')) : esc(t('testMic'))}</button>
+        </div>
+      </div>
+    `;
+  } else {
+    body.innerHTML = `
+      <h3 class="onboard-title">${esc(t('obStep4Title'))}</h3>
+      <p class="onboard-desc">${esc(t('obStep4Desc'))}</p>
+      <div class="onboard-card">
+        <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;">
+          <div style="display:flex;align-items:center;gap:8px;"><span class="dot ok"></span><span>${esc(t('obSafety1'))}</span></div>
+          <div style="display:flex;align-items:center;gap:8px;"><span class="dot ok"></span><span>${esc(t('obSafety2'))}</span></div>
+          <div style="display:flex;align-items:center;gap:8px;"><span class="dot ok"></span><span>${esc(t('obSafety3'))}</span></div>
+        </div>
+      </div>
+    `;
+  }
+}
+
+document.getElementById('onboardBody').addEventListener('change', (e) => {
+  if (e.target && e.target.id === 'obLangSel') {
+    savePrefs({ language: e.target.value });
+  }
+});
+
+document.getElementById('onboardBody').addEventListener('click', (e) => {
+  const thBtn = e.target.closest('[data-ob-theme]');
+  if (thBtn) {
+    savePrefs({ theme: thBtn.dataset.obTheme });
+    return;
+  }
+  const probeBtn = e.target.closest('[data-ob-probe]');
+  if (probeBtn) {
+    triggerProbe(probeBtn.dataset.obProbe);
+    renderOnboardingStep();
+    return;
+  }
+  const presetBtn = e.target.closest('[data-ob-preset]');
+  if (presetBtn) {
+    const p = PRESETS[presetBtn.dataset.obPreset];
+    if (p) {
+      openDrawer(null);
+      drawerAuthMode = p.protocol === 'chatgpt_oauth' ? 'chatgpt_oauth' : 'api_key';
+      document.getElementById('providerPreset').value = presetBtn.dataset.obPreset;
+      document.getElementById('fName').value = p.name;
+      if (p.protocol !== 'chatgpt_oauth') {
+        document.getElementById('fProto').value = normalizeEditableProtocol(p.protocol);
+      }
+      document.getElementById('fUrl').value = p.base_url;
+      document.getElementById('fModel').value = p.model_id;
+      document.getElementById('fKeyName').value = p.key_name;
+      syncDrawerAuthMode();
+    }
+    return;
+  }
+  if (e.target.closest('[data-ob-edit-active]')) {
+    const active = state && (state.providers.find(p => p.is_active) || state.providers[0]);
+    openDrawer(active ? active.name : null);
+    return;
+  }
+  const modeBtn = e.target.closest('[data-ob-mode]');
+  if (modeBtn) {
+    savePrefs({ default_teach_mode: modeBtn.dataset.obMode === 'teach' });
+    return;
+  }
+  if (e.target.closest('#btnObTestMic')) {
+    testingMic = true;
+    renderOnboardingStep();
+    post({ type: 'test_microphone' });
+  }
+});
+
+document.getElementById('btnObSkipTop').addEventListener('click', () => closeOnboarding(true, false));
+document.getElementById('btnObSkipFoot').addEventListener('click', () => closeOnboarding(true, false));
+document.getElementById('btnObPrev').addEventListener('click', () => {
+  if (onboardingStep > 0) {
+    onboardingStep -= 1;
+    renderOnboardingStep();
+  }
+});
+document.getElementById('btnObNext').addEventListener('click', () => {
+  if (onboardingStep < 3) {
+    onboardingStep += 1;
+    renderOnboardingStep();
+  } else {
+    closeOnboarding(true, true);
+  }
 });
 
 const jpegInput = document.getElementById('setJpeg');
@@ -2988,6 +4102,30 @@ if (window.chrome && window.chrome.webview) {
     if (msg.type === 'state_sync') {
       state = msg;
       renderAll();
+      if (document.getElementById('providerDrawer').classList.contains('open')) {
+        syncDrawerAuthMode();
+      }
+    } else if (msg.type === 'oauth_auth_url') {
+      oauthAuthUrls[msg.name] = msg.url;
+      if (state) {
+        renderProviderRows(state.providers, document.getElementById('wbProviderList'), 'wb');
+        renderProvidersPage();
+      }
+      if (document.getElementById('providerDrawer').classList.contains('open')) {
+        syncDrawerAuthMode();
+      }
+    } else if (msg.type === 'oauth_login_result') {
+      oauthLoggingSet.delete(msg.name);
+      delete oauthAuthUrls[msg.name];
+      if (state) {
+        renderProviderRows(state.providers, document.getElementById('wbProviderList'), 'wb');
+        renderProvidersPage();
+      }
+      if (document.getElementById('providerDrawer').classList.contains('open')) {
+        syncDrawerAuthMode();
+      }
+      showToast(msg.ok ? 'success' : 'error', msg.summary);
+      if (msg.ok) post({ type: 'refresh' });
     } else if (msg.type === 'window_state') {
       updateWindowMaxIcon(msg.maximized);
     } else if (msg.type === 'toast') {
@@ -2999,6 +4137,7 @@ if (window.chrome && window.chrome.webview) {
         renderProviderRows(state.providers, document.getElementById('wbProviderList'), 'wb');
         renderProvidersPage();
       }
+      if (onboardingOpen) renderOnboardingStep();
       showToast(msg.ok ? 'success' : 'error', msg.summary);
     } else if (msg.type === 'voice_probe_result') {
       voiceProbingSet.delete(msg.name);
@@ -3006,11 +4145,27 @@ if (window.chrome && window.chrome.webview) {
       renderVoice();
       showToast(msg.ok ? 'success' : 'error', msg.summary);
       if (msg.ok) post({ type: 'refresh' });
+    } else if (msg.type === 'session_detail_result') {
+      sessionDetailLoading.delete(msg.session_id);
+      sessionDetailCache[msg.session_id] = msg.events || [];
+      document.querySelectorAll('.session-detail-row').forEach(rowEl => {
+        if (rowEl.dataset.sessionId === msg.session_id && state && state.sessions) {
+          const idx = Number(rowEl.dataset.sessionIndex);
+          const sess = state.sessions[idx];
+          if (sess) rowEl.innerHTML = buildInlineSessionDetailHtml(sess, idx);
+        }
+      });
+      if (activeDetailSessionId === msg.session_id && document.getElementById('detailDrawer').classList.contains('open') && state && state.sessions) {
+        const sess = state.sessions.find(s => s.id === msg.session_id);
+        if (sess) renderSessionDetailDrawer(sess);
+      }
     } else if (msg.type === 'mic_test_result') {
       testingMic = false;
+      lastMicSummary = msg.summary;
       const fb = document.getElementById('micTestFeedback');
       if (fb) fb.textContent = msg.summary;
       renderVoice();
+      if (onboardingOpen) renderOnboardingStep();
       showToast(msg.ok ? 'success' : 'warn', msg.summary);
     }
   });

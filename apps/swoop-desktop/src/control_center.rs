@@ -16,12 +16,15 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
-use swoop_models::probe_provider;
+use swoop_models::{
+    chatgpt_oauth_status, clear_chatgpt_oauth, ensure_fresh_oauth_token,
+    login_chatgpt_oauth_with_url, probe_protocol,
+};
 use swoop_storage::{
     ProviderEntry, SqliteStore, StoredPolicyConfig, SwoopConfig, VoiceProviderEntry,
     default_data_dir, default_secret_vault, resolve_secret,
 };
-use swoop_telemetry::read_recent_audit_events;
+use swoop_telemetry::{read_recent_audit_events, read_session_audit_events};
 use swoop_tools::load_skills;
 use swoop_voice::{
     SystemSpeechStatus, VoiceProtocol, list_microphones, measure_default_mic_rms,
@@ -41,15 +44,16 @@ use windows::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetCursorPos, GetSystemMetrics, HTBOTTOM,
     HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCAPTION, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
     IDC_ARROW, IsZoomed, LoadCursorW, MINMAXINFO, NCCALCSIZE_PARAMS, PostMessageW,
     RegisterClassExW, SM_CXFRAME, SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CYFRAME, SM_CYSCREEN, SW_HIDE,
-    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos, SetWindowTextW,
-    ShowWindow, WM_APP, WM_CLOSE, WM_DESTROY, WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCLBUTTONDOWN,
-    WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowPos,
+    SetWindowTextW, ShowWindow, WM_APP, WM_CLOSE, WM_DESTROY, WM_GETMINMAXINFO, WM_NCCALCSIZE,
+    WM_NCLBUTTONDOWN, WM_SIZE, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 use windows::core::{PCWSTR, w};
 use windows62::Win32::Foundation::{HWND as HWND62, RECT as RECT62};
@@ -97,11 +101,23 @@ enum UiMessage {
     ProbeProvider {
         name: String,
     },
+    #[serde(rename = "login_chatgpt_oauth")]
+    LoginChatGptOAuth {
+        name: String,
+        base_url: Option<String>,
+        model_id: Option<String>,
+        key_name: Option<String>,
+    },
+    #[serde(rename = "logout_chatgpt_oauth")]
+    LogoutChatGptOAuth {
+        name: String,
+    },
     SaveVoiceSettings {
         engine: Option<String>,
         mode: Option<String>,
         language: Option<String>,
         microphone: Option<String>,
+        live_collaboration: Option<bool>,
     },
     SetActiveVoiceProvider {
         name: String,
@@ -131,11 +147,17 @@ enum UiMessage {
     SavePreferences {
         language: Option<String>,
         theme: Option<String>,
-        default_dry_run: Option<bool>,
+        default_teach_mode: Option<bool>,
+        voice_hotkey: Option<String>,
+        cancel_hotkey: Option<String>,
+        onboarding_completed: Option<bool>,
         jpeg_quality: Option<u8>,
     },
     OpenDir {
         target: String,
+    },
+    GetSessionDetail {
+        session_id: String,
     },
     OpenCommandPalette,
     ResetBallPosition,
@@ -158,7 +180,10 @@ struct StateSyncPayload {
     theme_pref: String,
     resolved_theme: &'static str,
     active_provider: String,
-    default_dry_run: bool,
+    default_teach_mode: bool,
+    voice_hotkey: String,
+    cancel_hotkey: String,
+    onboarding_completed: bool,
     jpeg_quality: u8,
     data_dir: String,
     log_dir: String,
@@ -182,6 +207,8 @@ struct ProviderView {
     is_active: bool,
     is_local: bool,
     key_ready: bool,
+    oauth_email: Option<String>,
+    oauth_plan: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -190,6 +217,8 @@ struct VoiceStateView {
     mode: String,
     language: String,
     microphone: String,
+    live_collaboration: bool,
+    live_available: bool,
     active_provider: String,
     system_speech_available: bool,
     system_speech_summary: String,
@@ -223,11 +252,31 @@ struct SkillView {
 
 #[derive(Debug, Serialize)]
 struct SessionView {
+    id: String,
+    date_key: String,
     created_at: String,
     instruction: String,
+    summary: String,
     final_state: String,
     steps_taken: u32,
     total_cost_usd: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct SessionDetailEventView {
+    timestamp: String,
+    category: String,
+    summary: String,
+    target_app: Option<String>,
+    cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Serialize)]
+struct SessionDetailPayload {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    session_id: String,
+    events: Vec<SessionDetailEventView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -255,6 +304,25 @@ struct ProbeResultPayload {
     detected_protocol: String,
     supports_vision: bool,
     supports_tools: bool,
+    summary: String,
+}
+
+#[derive(Debug, Serialize)]
+struct OAuthAuthUrlPayload {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    name: String,
+    url: String,
+}
+
+#[derive(Debug, Serialize)]
+struct OAuthLoginResultPayload {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    name: String,
+    ok: bool,
+    email: Option<String>,
+    plan_type: Option<String>,
     summary: String,
 }
 
@@ -579,7 +647,7 @@ fn push_state_sync() {
     let theme = resolve_theme(&config.theme);
 
     let all_recent_sessions = SqliteStore::open(data_dir.join("swoop.db"))
-        .and_then(|s| s.recent_sessions(200))
+        .and_then(|s| s.recent_sessions(500))
         .unwrap_or_default();
     let today_local = chrono::Local::now().date_naive();
     let today_cost_usd: f64 = all_recent_sessions
@@ -588,16 +656,26 @@ fn push_state_sync() {
         .map(|s| s.total_cost_usd)
         .sum();
     let total_cost_usd: f64 = all_recent_sessions.iter().map(|s| s.total_cost_usd).sum();
-    let sessions: Vec<_> = all_recent_sessions.into_iter().take(25).collect();
+    let sessions: Vec<_> = all_recent_sessions.into_iter().take(500).collect();
     let skills = load_skills(data_dir.join("skills")).unwrap_or_default();
-    let audit_events = read_recent_audit_events(&log_dir, 25);
+    let audit_events = read_recent_audit_events(&log_dir, 200);
 
     let providers = config
         .providers
         .iter()
         .map(|p| {
+            let is_oauth = p.protocol.eq_ignore_ascii_case("chatgpt_oauth");
             let is_local = p.protocol.eq_ignore_ascii_case("ollama") || is_local_url(&p.base_url);
-            let key_ready = is_local || resolve_secret(vault.as_ref(), &p.key_name).is_some();
+            let (key_ready, oauth_email, oauth_plan) = if is_oauth {
+                let st = chatgpt_oauth_status(vault.as_ref(), &p.key_name);
+                (st.logged_in, st.email, st.plan_type)
+            } else {
+                (
+                    is_local || resolve_secret(vault.as_ref(), &p.key_name).is_some(),
+                    None,
+                    None,
+                )
+            };
             ProviderView {
                 name: p.name.clone(),
                 protocol: p.protocol.clone(),
@@ -607,6 +685,8 @@ fn push_state_sync() {
                 is_active: p.name.eq_ignore_ascii_case(&config.active_provider),
                 is_local,
                 key_ready,
+                oauth_email,
+                oauth_plan,
             }
         })
         .collect();
@@ -645,7 +725,10 @@ fn push_state_sync() {
         theme_pref: config.theme.clone(),
         resolved_theme: theme.as_str(),
         active_provider: config.active_provider.clone(),
-        default_dry_run: config.default_dry_run,
+        default_teach_mode: config.default_teach_mode,
+        voice_hotkey: config.voice_hotkey.clone(),
+        cancel_hotkey: config.cancel_hotkey.clone(),
+        onboarding_completed: config.onboarding_completed,
         jpeg_quality: config.jpeg_quality,
         data_dir: data_dir.to_string_lossy().to_string(),
         log_dir: log_dir.to_string_lossy().to_string(),
@@ -657,6 +740,8 @@ fn push_state_sync() {
             mode: config.voice.mode.clone(),
             language: config.voice.language.clone(),
             microphone: config.voice.microphone.clone(),
+            live_collaboration: config.voice.live_collaboration,
+            live_available: crate::live_collaboration::supports_live(&config.voice),
             active_provider: config.voice.active_provider.clone(),
             system_speech_available: sys_speech.available,
             system_speech_summary: sys_speech.summary.clone(),
@@ -677,12 +762,18 @@ fn push_state_sync() {
         policy: config.policy,
         sessions: sessions
             .into_iter()
-            .map(|s| SessionView {
-                created_at: s.created_at.format("%m-%d %H:%M").to_string(),
-                instruction: s.instruction,
-                final_state: s.final_state,
-                steps_taken: s.steps_taken,
-                total_cost_usd: s.total_cost_usd,
+            .map(|s| {
+                let local_dt = s.created_at.with_timezone(&chrono::Local);
+                SessionView {
+                    id: s.id.to_string(),
+                    date_key: local_dt.format("%Y-%m-%d").to_string(),
+                    created_at: local_dt.format("%m-%d %H:%M").to_string(),
+                    instruction: s.instruction,
+                    summary: s.summary,
+                    final_state: s.final_state,
+                    steps_taken: s.steps_taken,
+                    total_cost_usd: s.total_cost_usd,
+                }
             })
             .collect(),
         audit_events: audit_events
@@ -730,7 +821,11 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
     let lang = resolve_language(&current_cfg.language);
 
     match msg {
-        UiMessage::Ready | UiMessage::Refresh => {
+        UiMessage::Ready => {
+            push_state_sync();
+        }
+        UiMessage::Refresh => {
+            notify_prefs_changed();
             push_state_sync();
         }
         UiMessage::SetActive { name } => {
@@ -783,12 +878,22 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
                 return;
             }
             let mut cfg = current_cfg;
+            let preserved_coord_space = cfg
+                .providers
+                .iter()
+                .find(|p| {
+                    p.name.eq_ignore_ascii_case(&clean_name)
+                        && p.base_url == clean_url
+                        && p.model_id == clean_model
+                })
+                .and_then(|p| p.coordinate_space.clone());
             let entry = ProviderEntry {
                 name: clean_name.clone(),
                 protocol: protocol.trim().to_string(),
                 base_url: clean_url,
                 model_id: clean_model,
                 key_name: clean_key_name.clone(),
+                coordinate_space: preserved_coord_space,
             };
             if let Some(existing) = cfg
                 .providers
@@ -873,13 +978,18 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
             let Some(entry) = current_cfg.find_provider(Some(&name)).cloned() else {
                 return;
             };
-            let key = if entry.protocol.eq_ignore_ascii_case("ollama")
-                || is_local_url(&entry.base_url)
+            let is_oauth = entry.protocol.eq_ignore_ascii_case("chatgpt_oauth");
+            let static_key = if is_oauth {
+                None
+            } else if entry.protocol.eq_ignore_ascii_case("ollama") || is_local_url(&entry.base_url)
             {
-                resolve_secret(vault.as_ref(), &entry.key_name).unwrap_or_else(|| "local".into())
+                Some(
+                    resolve_secret(vault.as_ref(), &entry.key_name)
+                        .unwrap_or_else(|| "local".into()),
+                )
             } else {
                 match resolve_secret(vault.as_ref(), &entry.key_name) {
-                    Some(k) => k,
+                    Some(k) => Some(k),
                     None => {
                         let summary = localized_msg(
                             lang,
@@ -907,39 +1017,111 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
             };
 
             let hwnd_raw = hwnd.0 as isize;
+            let vault_clone = vault.clone();
             let maybe_rt = RUNTIME_HANDLE.with(|r| r.borrow().clone());
             if let Some(rt) = maybe_rt {
                 rt.spawn(async move {
-                    let payload = match probe_provider(&entry.base_url, &key, &entry.model_id).await
+                    let key = if is_oauth {
+                        match ensure_fresh_oauth_token(vault_clone.as_ref(), &entry.key_name).await
+                        {
+                            Ok(creds) => creds.access_token,
+                            Err(err) => {
+                                let payload = ProbeResultPayload {
+                                    kind: "probe_result",
+                                    name: entry.name.clone(),
+                                    ok: false,
+                                    latency_ms: 0,
+                                    detected_protocol: String::new(),
+                                    supports_vision: false,
+                                    supports_tools: false,
+                                    summary: localized_msg(
+                                        lang,
+                                        &format!(
+                                            "「{}」未完成 ChatGPT 登录授权：{err}",
+                                            entry.name
+                                        ),
+                                        &format!(
+                                            "'{}' ChatGPT OAuth not authorized: {err}",
+                                            entry.name
+                                        ),
+                                        &format!(
+                                            "「{}」尚未完成 ChatGPT 登入授權：{err}",
+                                            entry.name
+                                        ),
+                                        &format!("「{}」ChatGPT 認証未完了：{err}", entry.name),
+                                    ),
+                                };
+                                if let Ok(json) = serde_json::to_string(&payload) {
+                                    enqueue_async_json(hwnd_raw, json);
+                                }
+                                return;
+                            }
+                        }
+                    } else {
+                        static_key.unwrap_or_default()
+                    };
+
+                    let payload = match probe_protocol(
+                        &entry.base_url,
+                        &key,
+                        &entry.model_id,
+                        &entry.protocol,
+                    )
+                    .await
                     {
-                        Ok(rep) => ProbeResultPayload {
-                            kind: "probe_result",
-                            name: entry.name.clone(),
-                            ok: true,
-                            latency_ms: rep.latency_ms,
-                            detected_protocol: rep.detected_protocol.clone(),
-                            supports_vision: rep.supports_vision,
-                            supports_tools: rep.supports_tools,
-                            summary: localized_msg(
-                                lang,
-                                &format!(
-                                    "「{}」连通正常 · {} · {} ms",
-                                    entry.name, rep.detected_protocol, rep.latency_ms
+                        Ok(rep) => {
+                            let cfg_path = default_data_dir().join("config.toml");
+                            if let Ok(mut cfg) = SwoopConfig::load_or_default(&cfg_path)
+                                && let Some(saved) = cfg
+                                    .providers
+                                    .iter_mut()
+                                    .find(|p| p.name.eq_ignore_ascii_case(&entry.name))
+                            {
+                                saved.coordinate_space =
+                                    Some(rep.detected_coordinate_space.clone());
+                                let _ = cfg.save(&cfg_path);
+                            }
+                            ProbeResultPayload {
+                                kind: "probe_result",
+                                name: entry.name.clone(),
+                                ok: true,
+                                latency_ms: rep.latency_ms,
+                                detected_protocol: rep.detected_protocol.clone(),
+                                supports_vision: rep.supports_vision,
+                                supports_tools: rep.supports_tools,
+                                summary: localized_msg(
+                                    lang,
+                                    &format!(
+                                        "「{}」识图与坐标校准通过 · {} · {} · {} ms",
+                                        entry.name,
+                                        rep.detected_protocol,
+                                        rep.detected_coordinate_space,
+                                        rep.latency_ms
+                                    ),
+                                    &format!(
+                                        "'{}' vision & coordinates verified · {} · {} · {} ms",
+                                        entry.name,
+                                        rep.detected_protocol,
+                                        rep.detected_coordinate_space,
+                                        rep.latency_ms
+                                    ),
+                                    &format!(
+                                        "「{}」辨識圖片及座標校準通過 · {} · {} · {} ms",
+                                        entry.name,
+                                        rep.detected_protocol,
+                                        rep.detected_coordinate_space,
+                                        rep.latency_ms
+                                    ),
+                                    &format!(
+                                        "「{}」接続・座標校正成功 · {} · {} · {} ms",
+                                        entry.name,
+                                        rep.detected_protocol,
+                                        rep.detected_coordinate_space,
+                                        rep.latency_ms
+                                    ),
                                 ),
-                                &format!(
-                                    "'{}' reachable · {} · {} ms",
-                                    entry.name, rep.detected_protocol, rep.latency_ms
-                                ),
-                                &format!(
-                                    "「{}」連通正常 · {} · {} ms",
-                                    entry.name, rep.detected_protocol, rep.latency_ms
-                                ),
-                                &format!(
-                                    "「{}」接続成功 · {} · {} ms",
-                                    entry.name, rep.detected_protocol, rep.latency_ms
-                                ),
-                            ),
-                        },
+                            }
+                        }
                         Err(err) => ProbeResultPayload {
                             kind: "probe_result",
                             name: entry.name.clone(),
@@ -963,13 +1145,166 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
                 });
             }
         }
+        UiMessage::LoginChatGptOAuth {
+            name,
+            base_url,
+            model_id,
+            key_name,
+        } => {
+            let clean_name = if name.trim().is_empty() {
+                "chatgpt".to_string()
+            } else {
+                name.trim().to_string()
+            };
+            let clean_url = base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("https://api.openai.com/v1")
+                .to_string();
+            let clean_model = model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("gpt-4.1")
+                .to_string();
+            let clean_key_name = key_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    format!(
+                        "SWOOP_CHATGPT_OAUTH_{}",
+                        clean_name.to_uppercase().replace('-', "_")
+                    )
+                });
+
+            let mut cfg = current_cfg;
+            let entry = ProviderEntry {
+                name: clean_name.clone(),
+                protocol: "chatgpt_oauth".to_string(),
+                base_url: clean_url,
+                model_id: clean_model,
+                key_name: clean_key_name.clone(),
+                coordinate_space: None,
+            };
+            if let Some(existing) = cfg
+                .providers
+                .iter_mut()
+                .find(|p| p.name.eq_ignore_ascii_case(&clean_name))
+            {
+                *existing = entry;
+            } else {
+                cfg.providers.push(entry);
+            }
+            let _ = cfg.save(&cfg_path);
+            push_state_sync();
+
+            let hwnd_raw = hwnd.0 as isize;
+            let vault_clone = vault.clone();
+            let maybe_rt = RUNTIME_HANDLE.with(|r| r.borrow().clone());
+            if let Some(rt) = maybe_rt {
+                rt.spawn(async move {
+                    let url_name = clean_name.clone();
+                    let res = login_chatgpt_oauth_with_url(
+                        vault_clone,
+                        &clean_key_name,
+                        move |auth_url| {
+                            let url_payload = OAuthAuthUrlPayload {
+                                kind: "oauth_auth_url",
+                                name: url_name,
+                                url: auth_url.to_string(),
+                            };
+                            if let Ok(json) = serde_json::to_string(&url_payload) {
+                                enqueue_async_json(hwnd_raw, json);
+                            }
+                        },
+                        open_url_in_default_browser,
+                        std::time::Duration::from_secs(180),
+                    )
+                    .await;
+                    let payload = match res {
+                        Ok(creds) => {
+                            let who = creds.email.clone().unwrap_or_else(|| clean_name.clone());
+                            OAuthLoginResultPayload {
+                                kind: "oauth_login_result",
+                                name: clean_name.clone(),
+                                ok: true,
+                                email: creds.email,
+                                plan_type: creds.plan_type,
+                                summary: localized_msg(
+                                    lang,
+                                    &format!(
+                                        "ChatGPT 账号「{who}」授权成功，Token 已 DPAPI 加密保存"
+                                    ),
+                                    &format!(
+                                        "ChatGPT account '{who}' authorized and sealed in DPAPI."
+                                    ),
+                                    &format!(
+                                        "ChatGPT 帳號「{who}」授權成功，Token 已 DPAPI 加密保存"
+                                    ),
+                                    &format!("ChatGPT アカウント「{who}」の認証が完了しました"),
+                                ),
+                            }
+                        }
+                        Err(err) => OAuthLoginResultPayload {
+                            kind: "oauth_login_result",
+                            name: clean_name,
+                            ok: false,
+                            email: None,
+                            plan_type: None,
+                            summary: localized_msg(
+                                lang,
+                                &format!("ChatGPT 授权未完成：{err}"),
+                                &format!("ChatGPT login failed: {err}"),
+                                &format!("ChatGPT 授權未完成：{err}"),
+                                &format!("ChatGPT 認証に失敗しました：{err}"),
+                            ),
+                        },
+                    };
+                    if let Ok(json) = serde_json::to_string(&payload) {
+                        enqueue_async_json(hwnd_raw, json);
+                    }
+                });
+            }
+        }
+        UiMessage::LogoutChatGptOAuth { name } => {
+            if let Some(entry) = current_cfg.find_provider(Some(&name)) {
+                let _ = clear_chatgpt_oauth(vault.as_ref(), &entry.key_name);
+                send_toast(
+                    "info",
+                    localized_msg(
+                        lang,
+                        &format!("已清除「{name}」的 ChatGPT OAuth 授权凭据"),
+                        &format!("Signed out of ChatGPT OAuth for '{name}'."),
+                        &format!("已清除「{name}」的 ChatGPT OAuth 授權憑證"),
+                        &format!("「{name}」の ChatGPT OAuth 認証を解除しました"),
+                    ),
+                );
+                notify_prefs_changed();
+                push_state_sync();
+            }
+        }
         UiMessage::SaveVoiceSettings {
             engine,
             mode,
             language,
             microphone,
+            live_collaboration,
         } => {
             let mut cfg = current_cfg;
+            let stop_live = live_collaboration == Some(false)
+                || engine
+                    .as_ref()
+                    .is_some_and(|value| *value != cfg.voice.engine)
+                || mode.as_ref().is_some_and(|value| *value != cfg.voice.mode)
+                || microphone
+                    .as_ref()
+                    .is_some_and(|value| *value != cfg.voice.microphone)
+                || language
+                    .as_ref()
+                    .is_some_and(|value| *value != cfg.voice.language);
             if let Some(eng) = engine {
                 if eng == "model" && cfg.voice.providers.is_empty() {
                     send_toast(
@@ -1002,7 +1337,17 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
             if let Some(mic) = microphone {
                 cfg.voice.microphone = mic;
             }
+            if let Some(enabled) = live_collaboration {
+                cfg.voice.live_collaboration =
+                    enabled && crate::live_collaboration::supports_live(&cfg.voice);
+            }
+            if !crate::live_collaboration::supports_live(&cfg.voice) {
+                cfg.voice.live_collaboration = false;
+            }
             if cfg.save(&cfg_path).is_ok() {
+                if stop_live {
+                    crate::live_collaboration::stop_for_voice_settings_change();
+                }
                 send_toast(
                     "success",
                     localized_msg(
@@ -1019,9 +1364,16 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
         UiMessage::SetActiveVoiceProvider { name } => {
             let mut cfg = current_cfg;
             if cfg.voice.find_provider(Some(&name)).is_some() {
+                let changed = !cfg.voice.active_provider.eq_ignore_ascii_case(&name);
+                if changed {
+                    cfg.voice.live_collaboration = false;
+                }
                 cfg.voice.active_provider = name.clone();
                 cfg.voice.engine = "model".into();
                 if cfg.save(&cfg_path).is_ok() {
+                    if changed {
+                        crate::live_collaboration::stop_for_voice_settings_change();
+                    }
                     send_toast(
                         "success",
                         localized_msg(
@@ -1088,6 +1440,15 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
                 detected_endpoint: None,
                 detected_protocol: None,
             };
+            let active_endpoint_changed = cfg.voice.find_provider(None).is_some_and(|active| {
+                active.name.eq_ignore_ascii_case(&clean_name)
+                    && (active.base_url != entry.base_url
+                        || active.effective_protocol() != entry.effective_protocol())
+            });
+            if active_endpoint_changed {
+                cfg.voice.live_collaboration = false;
+                crate::live_collaboration::stop_for_voice_settings_change();
+            }
             if let Some(existing) = cfg
                 .voice
                 .providers
@@ -1143,6 +1504,7 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
                 .providers
                 .retain(|p| !p.name.eq_ignore_ascii_case(&name));
             if was_active {
+                cfg.voice.live_collaboration = false;
                 if let Some(first) = cfg.voice.providers.first() {
                     cfg.voice.active_provider = first.name.clone();
                 } else {
@@ -1152,6 +1514,9 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
                 }
             }
             if cfg.save(&cfg_path).is_ok() {
+                if was_active {
+                    crate::live_collaboration::stop_for_voice_settings_change();
+                }
                 send_toast(
                     "info",
                     localized_msg(
@@ -1375,7 +1740,10 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
         UiMessage::SavePreferences {
             language,
             theme,
-            default_dry_run,
+            default_teach_mode,
+            voice_hotkey,
+            cancel_hotkey,
+            onboarding_completed,
             jpeg_quality,
         } => {
             let mut cfg = current_cfg;
@@ -1385,8 +1753,23 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
             if let Some(t) = theme {
                 cfg.theme = t;
             }
-            if let Some(d) = default_dry_run {
-                cfg.default_dry_run = d;
+            if let Some(tm) = default_teach_mode {
+                cfg.default_teach_mode = tm;
+            }
+            if let Some(key) = voice_hotkey
+                && matches!(key.as_str(), "F8" | "F9" | "F10" | "F11" | "F12")
+            {
+                cfg.voice_hotkey = key;
+                win_ui::set_voice_hotkey(&cfg.voice_hotkey);
+            }
+            if let Some(key) = cancel_hotkey
+                && matches!(key.as_str(), "ESC" | "PAUSE")
+            {
+                cfg.cancel_hotkey = key;
+                swoop_platform::win::hook::set_cancel_hotkey(&cfg.cancel_hotkey);
+            }
+            if let Some(ob) = onboarding_completed {
+                cfg.onboarding_completed = ob;
             }
             if let Some(q) = jpeg_quality {
                 cfg.jpeg_quality = q.clamp(50, 95);
@@ -1396,6 +1779,7 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
                 let next_theme = resolve_theme(&cfg.theme);
                 sync_theme_and_lang(next_lang, next_theme);
                 notify_prefs_changed();
+                push_state_sync();
                 send_toast(
                     "success",
                     localized_msg(
@@ -1416,6 +1800,30 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
             };
             let _ = std::fs::create_dir_all(&path);
             let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+        }
+        UiMessage::GetSessionDetail { session_id } => {
+            let events = read_session_audit_events(data_dir.join("logs"), &session_id, 200)
+                .into_iter()
+                .map(|ev| SessionDetailEventView {
+                    timestamp: ev
+                        .timestamp
+                        .with_timezone(&chrono::Local)
+                        .format("%H:%M:%S")
+                        .to_string(),
+                    category: format!("{:?}", ev.category),
+                    summary: ev.summary,
+                    target_app: ev.target_app,
+                    cost_usd: ev.cost_usd,
+                })
+                .collect();
+            let payload = SessionDetailPayload {
+                kind: "session_detail_result",
+                session_id,
+                events,
+            };
+            if let Ok(json) = serde_json::to_string(&payload) {
+                post_json_to_webview(&json);
+            }
         }
         UiMessage::OpenCommandPalette => {
             BALL_HWND.with(|b| {
@@ -1482,6 +1890,36 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
             let _ = ShowWindow(hwnd, SW_HIDE);
         },
     }
+}
+
+fn open_url_in_default_browser(url: &str) -> anyhow::Result<()> {
+    let url_owned = url.to_string();
+    std::thread::spawn(move || -> anyhow::Result<()> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        let url_w: Vec<u16> = url_owned.encode_utf16().chain(std::iter::once(0)).collect();
+        let code = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(url_w.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        }
+        .0 as isize;
+        if code > 32 {
+            return Ok(());
+        }
+        Err(anyhow::anyhow!(
+            "failed opening default browser (ShellExecuteW code {code})"
+        ))
+    })
+    .join()
+    .map_err(|_| anyhow::anyhow!("browser launcher thread panicked"))??;
+    Ok(())
 }
 
 fn cursor_screen_lparam() -> LPARAM {
@@ -1572,5 +2010,21 @@ unsafe extern "system" fn control_wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_message_parses_chatgpt_oauth_commands() {
+        let login_json = r#"{"type":"login_chatgpt_oauth","name":"chatgpt","base_url":"https://api.openai.com/v1","model_id":"gpt-4.1","key_name":"SWOOP_CHATGPT_OAUTH_CHATGPT"}"#;
+        let msg: UiMessage = serde_json::from_str(login_json).expect("login_chatgpt_oauth");
+        assert!(matches!(msg, UiMessage::LoginChatGptOAuth { .. }));
+
+        let logout_json = r#"{"type":"logout_chatgpt_oauth","name":"chatgpt"}"#;
+        let msg2: UiMessage = serde_json::from_str(logout_json).expect("logout_chatgpt_oauth");
+        assert!(matches!(msg2, UiMessage::LogoutChatGptOAuth { .. }));
     }
 }
