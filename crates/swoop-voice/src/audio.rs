@@ -117,8 +117,135 @@ pub fn measure_default_mic_rms(duration_ms: u64) -> Result<(String, f32)> {
 pub fn record_pcm16_while(
     preferred_mic: Option<&str>,
     max_duration_ms: u64,
-    mut should_continue: impl FnMut() -> bool,
+    should_continue: impl FnMut() -> bool,
 ) -> Result<crate::SpeechSegment> {
+    record_pcm16_while_with_segments(preferred_mic, max_duration_ms, should_continue, |_| {})
+}
+
+/// Record mono audio while `should_continue()` is true and emit each VAD-completed utterance as
+/// soon as its trailing silence is observed. The final in-progress utterance is emitted on stop.
+pub fn record_pcm16_while_with_segments(
+    preferred_mic: Option<&str>,
+    max_duration_ms: u64,
+    should_continue: impl FnMut() -> bool,
+    on_segment: impl FnMut(crate::SpeechSegment),
+) -> Result<crate::SpeechSegment> {
+    record_pcm16_while_streaming(
+        preferred_mic,
+        max_duration_ms,
+        should_continue,
+        |_| {},
+        on_segment,
+    )
+}
+
+/// Record mono audio and emit fixed 200 ms PCM16 chunks while recording. Completed VAD utterances
+/// are also reported so callers can use realtime transport with a batch-ASR fallback.
+pub fn record_pcm16_while_streaming(
+    preferred_mic: Option<&str>,
+    max_duration_ms: u64,
+    mut should_continue: impl FnMut() -> bool,
+    mut on_audio_chunk: impl FnMut(Vec<i16>),
+    mut on_segment: impl FnMut(crate::SpeechSegment),
+) -> Result<crate::SpeechSegment> {
+    let (stream, raw_mono, src_rate) = open_pcm16_input(preferred_mic, None)?;
+
+    stream.play().context("start PTT audio capture stream")?;
+    let started = std::time::Instant::now();
+    let max_dur = Duration::from_millis(max_duration_ms.clamp(300, 60_000));
+    let mut vad = crate::LocalVad::new(crate::VadConfig::default());
+    let mut processed_samples = 0;
+    let mut stream_pending = Vec::with_capacity(3200 * 2);
+    while should_continue() && started.elapsed() < max_dur {
+        std::thread::sleep(Duration::from_millis(20));
+        let next_samples = raw_mono
+            .lock()
+            .map(|samples| {
+                let next = samples[processed_samples.min(samples.len())..].to_vec();
+                processed_samples = samples.len();
+                next
+            })
+            .unwrap_or_default();
+        if !next_samples.is_empty() {
+            let resampled = resample_mono_pcm16(&next_samples, src_rate, crate::TARGET_SAMPLE_RATE);
+            stream_pending.extend_from_slice(&resampled);
+            while stream_pending.len() >= 3200 {
+                let rest = stream_pending.split_off(3200);
+                let chunk = std::mem::replace(&mut stream_pending, rest);
+                on_audio_chunk(chunk);
+            }
+            for chunk in resampled.chunks(320) {
+                if let Some(segment) = vad.push(chunk) {
+                    on_segment(segment);
+                }
+            }
+        }
+    }
+    drop(stream);
+
+    let captured = raw_mono.lock().map(|g| g.clone()).unwrap_or_default();
+    let pcm16 = resample_mono_pcm16(&captured, src_rate, crate::TARGET_SAMPLE_RATE);
+    if processed_samples < captured.len() {
+        let trailing = resample_mono_pcm16(
+            &captured[processed_samples..],
+            src_rate,
+            crate::TARGET_SAMPLE_RATE,
+        );
+        stream_pending.extend_from_slice(&trailing);
+        for chunk in trailing.chunks(320) {
+            if let Some(segment) = vad.push(chunk) {
+                on_segment(segment);
+            }
+        }
+    }
+    if !stream_pending.is_empty() {
+        on_audio_chunk(std::mem::take(&mut stream_pending));
+    }
+    if let Some(segment) = vad.finish() {
+        on_segment(segment);
+    }
+    let duration_ms = ((pcm16.len() as u64) * 1000) / u64::from(crate::TARGET_SAMPLE_RATE);
+
+    Ok(crate::SpeechSegment {
+        sample_rate: crate::TARGET_SAMPLE_RATE,
+        pcm16,
+        duration_ms,
+    })
+}
+
+/// Capture short chunks at the requested rate without retaining the recording.
+pub fn stream_microphone_pcm16(
+    preferred_mic: Option<&str>,
+    output_rate: u32,
+    mut should_continue: impl FnMut() -> bool,
+    mut on_audio_chunk: impl FnMut(Vec<i16>),
+) -> Result<()> {
+    anyhow::ensure!(output_rate > 0, "invalid microphone output rate");
+    let (stream, samples, src_rate) =
+        open_pcm16_input(preferred_mic, Some(Duration::from_millis(250)))?;
+    stream.play().context("start live microphone capture")?;
+    let batch = (src_rate / 10) as usize;
+    while should_continue() {
+        std::thread::sleep(Duration::from_millis(20));
+        let chunk = {
+            let mut samples = samples
+                .lock()
+                .map_err(|_| anyhow::anyhow!("microphone buffer unavailable"))?;
+            if samples.len() < batch {
+                continue;
+            }
+            samples.drain(..batch).collect::<Vec<_>>()
+        };
+        if should_continue() {
+            on_audio_chunk(resample_mono_pcm16(&chunk, src_rate, output_rate));
+        }
+    }
+    Ok(())
+}
+
+type PcmInput = (cpal::Stream, Arc<Mutex<Vec<i16>>>, u32);
+
+fn open_pcm16_input(preferred_mic: Option<&str>, retention: Option<Duration>) -> Result<PcmInput> {
     let host = cpal::default_host();
     let device = preferred_mic
         .filter(|m| !m.trim().is_empty())
@@ -138,8 +265,11 @@ pub fn record_pcm16_while(
     let src_rate = config.sample_rate().max(8_000);
     let channels = config.channels().max(1) as usize;
 
-    let raw_mono: Arc<Mutex<Vec<i16>>> =
-        Arc::new(Mutex::new(Vec::with_capacity(src_rate as usize * 4)));
+    let max_samples =
+        retention.map(|duration| (duration.as_millis() as usize) * src_rate as usize / 1000);
+    let raw_mono = Arc::new(Mutex::new(Vec::with_capacity(
+        max_samples.unwrap_or(src_rate as usize * 4),
+    )));
     let buf_cb = raw_mono.clone();
 
     let stream = match config.sample_format() {
@@ -151,6 +281,7 @@ pub fn record_pcm16_while(
                         let avg = frame.iter().copied().sum::<f32>() / frame.len().max(1) as f32;
                         out.push((avg.clamp(-1.0, 1.0) * 32767.0) as i16);
                     }
+                    trim_capture_buffer(&mut out, max_samples);
                 }
             },
             |_| {},
@@ -164,6 +295,7 @@ pub fn record_pcm16_while(
                         let sum: i32 = frame.iter().map(|&s| i32::from(s)).sum();
                         out.push((sum / frame.len().max(1) as i32) as i16);
                     }
+                    trim_capture_buffer(&mut out, max_samples);
                 }
             },
             |_| {},
@@ -172,23 +304,14 @@ pub fn record_pcm16_while(
         _ => anyhow::bail!("unsupported microphone sample format"),
     };
 
-    stream.play().context("start PTT audio capture stream")?;
-    let started = std::time::Instant::now();
-    let max_dur = Duration::from_millis(max_duration_ms.clamp(300, 60_000));
-    while should_continue() && started.elapsed() < max_dur {
-        std::thread::sleep(Duration::from_millis(20));
+    Ok((stream, raw_mono, src_rate))
+}
+
+fn trim_capture_buffer(samples: &mut Vec<i16>, max_samples: Option<usize>) {
+    if let Some(max_samples) = max_samples {
+        let excess = samples.len().saturating_sub(max_samples);
+        samples.drain(..excess);
     }
-    drop(stream);
-
-    let captured = raw_mono.lock().map(|g| g.clone()).unwrap_or_default();
-    let pcm16 = resample_mono_pcm16(&captured, src_rate, crate::TARGET_SAMPLE_RATE);
-    let duration_ms = ((pcm16.len() as u64) * 1000) / u64::from(crate::TARGET_SAMPLE_RATE);
-
-    Ok(crate::SpeechSegment {
-        sample_rate: crate::TARGET_SAMPLE_RATE,
-        pcm16,
-        duration_ms,
-    })
 }
 
 fn resample_mono_pcm16(input: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {

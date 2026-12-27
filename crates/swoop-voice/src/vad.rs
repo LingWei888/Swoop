@@ -23,10 +23,10 @@ impl Default for VadConfig {
     fn default() -> Self {
         Self {
             sample_rate: TARGET_SAMPLE_RATE,
-            energy_threshold: 0.015,
+            energy_threshold: 0.006,
             pre_roll_ms: 300,
             hangover_ms: 550,
-            min_speech_ms: 200,
+            min_speech_ms: 150,
         }
     }
 }
@@ -136,6 +136,26 @@ impl LocalVad {
     pub fn is_speaking(&self) -> bool {
         self.in_speech
     }
+
+    /// Finish the current capture and return any valid utterance still waiting in the hangover.
+    pub fn finish(&mut self) -> Option<SpeechSegment> {
+        if !self.in_speech {
+            return None;
+        }
+        self.in_speech = false;
+        self.silence_samples = 0;
+        self.pre_roll.clear();
+        let pcm16 = std::mem::take(&mut self.active);
+        if pcm16.len() < self.min_speech_samples {
+            return None;
+        }
+        let duration_ms = (pcm16.len() as u64) * 1000 / u64::from(self.config.sample_rate);
+        Some(SpeechSegment {
+            sample_rate: self.config.sample_rate,
+            pcm16,
+            duration_ms,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -169,5 +189,22 @@ mod tests {
         // Pre-roll (1600) + speech (3200) + trailing silence (3200)
         assert_eq!(seg.pcm16.len(), 8000);
         assert_eq!(seg.duration_ms, 500);
+    }
+
+    #[test]
+    fn finish_emits_speech_that_has_not_reached_the_hangover() {
+        let mut vad = LocalVad::new(VadConfig {
+            sample_rate: 16_000,
+            energy_threshold: 0.02,
+            pre_roll_ms: 0,
+            hangover_ms: 500,
+            min_speech_ms: 100,
+        });
+        assert!(vad.push(&vec![4000; 3200]).is_none());
+        let segment = vad
+            .finish()
+            .expect("captured speech should flush on release");
+        assert_eq!(segment.duration_ms, 200);
+        assert!(vad.finish().is_none());
     }
 }

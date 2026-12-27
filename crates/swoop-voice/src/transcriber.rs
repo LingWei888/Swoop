@@ -130,12 +130,25 @@ impl SystemSpeechRecognizer {
 
     /// Transcribe a captured [`SpeechSegment`] using the OS built-in speech recognizer.
     pub async fn transcribe(&self, segment: &SpeechSegment) -> Result<String> {
-        let wav_bytes = encode_wav_pcm16(&segment.pcm16, segment.sample_rate);
+        let normalized = normalize_speech_gain(&segment.pcm16);
+        let wav_bytes = encode_wav_pcm16(&normalized, segment.sample_rate);
         let lang = self.language.clone();
         tokio::task::spawn_blocking(move || transcribe_with_os_wav(&wav_bytes, lang.as_deref()))
             .await
             .context("join system speech recognizer task")?
     }
+}
+
+fn normalize_speech_gain(pcm16: &[i16]) -> Vec<i16> {
+    let peak = pcm16.iter().map(|&s| i32::from(s).abs()).max().unwrap_or(0);
+    if !(200..=14_000).contains(&peak) {
+        return pcm16.to_vec();
+    }
+    let gain = (22_000.0 / peak as f32).min(12.0);
+    pcm16
+        .iter()
+        .map(|&s| (f32::from(s) * gain).round().clamp(-32767.0, 32767.0) as i16)
+        .collect()
 }
 
 #[cfg(target_os = "windows")]
@@ -157,6 +170,7 @@ fn transcribe_with_os_wav(wav_bytes: &[u8], language: Option<&str>) -> Result<St
     let lang_hint = language.unwrap_or("auto").replace('\'', "");
     let script = format!(
         r#"
+$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
 $installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
 if ($installed.Count -eq 0) {{ exit 0 }}
@@ -166,17 +180,18 @@ if ('{lang_hint}' -ne 'auto' -and '{lang_hint}' -ne '') {{
 }}
 if ($null -eq $chosen) {{ $chosen = $installed | Select-Object -First 1 }}
 $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosen)
-$engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
-$engine.SetInputToWaveFile('{escaped_path}')
-$parts = @()
-while ($true) {{
-  $res = $engine.Recognize()
-  if ($null -eq $res) {{ break }}
-  if ($res.Text) {{ $parts += $res.Text }}
+try {{
+  $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+  $engine.SetInputToWaveFile('{escaped_path}')
+  $res = $null
+  try {{ $res = $engine.Recognize() }} catch {{ $res = $null }}
+  [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+  if ($null -ne $res -and $res.Text) {{
+    Write-Output $res.Text
+  }}
+}} finally {{
+  $engine.Dispose()
 }}
-$engine.Dispose()
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Write-Output ($parts -join ' ')
 "#
     );
 
@@ -657,5 +672,53 @@ mod tests {
             duration_ms: 200,
         };
         assert_eq!(client.transcribe(&seg).await.unwrap(), "整理下载目录");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn system_speech_transcribes_wav_without_hanging() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let wav_path =
+            std::env::temp_dir().join(format!("swoop-test-tts-{}.wav", std::process::id()));
+        let script = format!(
+            "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('{}'); $s.Speak('打开浏览器'); $s.Dispose()",
+            wav_path.to_string_lossy().replace('\'', "''")
+        );
+        let status = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let bytes = std::fs::read(&wav_path).unwrap();
+        let _ = std::fs::remove_file(&wav_path);
+        // Find "data" chunk in RIFF WAV and extract PCM16 + sample rate
+        let sr = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+        let data_pos = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+        let pcm16: Vec<i16> = bytes[data_pos..]
+            .chunks_exact(2)
+            .map(|c| i16::from_le_bytes([c[0], c[1]]))
+            .collect();
+
+        let seg = SpeechSegment {
+            duration_ms: (pcm16.len() as u64 * 1000) / u64::from(sr),
+            sample_rate: sr,
+            pcm16,
+        };
+        let recognizer = SystemSpeechRecognizer::new(None);
+        let text = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            recognizer.transcribe(&seg),
+        )
+        .await
+        .expect("SystemSpeechRecognizer should finish quickly without hanging")
+        .unwrap();
+        assert!(
+            !text.trim().is_empty(),
+            "expected recognized text from synthesized speech"
+        );
     }
 }
