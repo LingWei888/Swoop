@@ -1,25 +1,37 @@
-//! Core Agent state machine, deterministic execution loop, mid-turn steering,
-//! pre-action visual verification, pre-upload privacy masking, hybrid MCP tool execution,
-//! auto-resume after user takeover, and policy guard.
+//! Core Agent state machine, deterministic execution loop, instant async cancellation,
+//! mid-turn steering, pre- and post-action visual/focus verification, multi-step loop detection,
+//! local fast-path routing, pre-upload privacy masking, hybrid MCP/local tool execution,
+//! auto-resume after user takeover, and per-action policy guard.
+
+pub mod fast_path;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use swoop_models::{OperatorModel, PlanRequest, TurnRecord};
-use swoop_platform::PlatformBackend;
+use swoop_models::{
+    AimHook, CoordinateSpace, OperatorModel, PlanRequest, PlanStreamEvent, TurnRecord,
+    ZoomCropAttachment,
+};
+use swoop_platform::{InputTarget, PlatformBackend};
 use swoop_policy::{ActionContext, PolicyDecision, PolicyEngine};
 use swoop_telemetry::{AuditCategory, AuditEvent, JsonlAuditWriter};
-use swoop_tools::{AgentAction, ToolRegistry};
+use swoop_tools::{AgentAction, MouseButton, ToolRegistry};
 use swoop_vision::{
-    ImageBudget, PatchSnapshot, PrivacyMaskConfig, VerificationOutcome, apply_privacy_masks,
-    frame_diff_ratio,
+    ImageBudget, NormalizedPoint, PatchSnapshot, PrecisionCrop, PrivacyMaskConfig, ScreenFrame,
+    VerificationOutcome, apply_privacy_masks, draw_miss_cross, frame_difference,
 };
 use swoop_voice::SteeringController;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-const REPEATED_ACTION_LIMIT: u32 = 3;
+const REPEATED_ACTION_LIMIT: usize = 3;
+const MAX_EMPTY_PLAN_RETRIES: u32 = 2;
+const MAX_PLAN_ERROR_RETRIES: u32 = 2;
+const MAX_EXEC_ERROR_STREAK: u32 = 3;
+const MAX_UNCHANGED_STREAK: u32 = 3;
+const MAX_CONSECUTIVE_LOOK_CLOSER: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -76,7 +88,204 @@ pub type StateObserver = Arc<dyn Fn(AgentState, &str) + Send + Sync>;
 /// Optional observer notified right before an action executes (used by transparent overlay).
 pub type ActionObserver = Arc<dyn Fn(&AgentAction) + Send + Sync>;
 
-/// Core Swoop orchestration engine wiring together platform, model, hybrid MCP tools,
+/// Events emitted during interactive Teach / Guide mode so the desktop overlay can
+/// draw persistent step highlights and clear them once the user finishes acting.
+#[derive(Debug, Clone)]
+pub enum TeachEvent {
+    ShowGuide {
+        step: u32,
+        action: AgentAction,
+        instruction: String,
+    },
+    Settling,
+    ClearGuide,
+}
+
+/// Optional observer invoked whenever the model records a lasting user preference via `remember`.
+pub type PreferenceObserver = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Optional observer notified during interactive Teach / Guide mode.
+pub type TeachObserver = Arc<dyn Fn(TeachEvent) + Send + Sync>;
+
+const TEACH_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Normalized signature for detecting both identical single-step repeats and multi-step cycles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActionSig {
+    Click {
+        qx: i32,
+        qy: i32,
+        button: MouseButton,
+        double: bool,
+    },
+    Move {
+        qx: i32,
+        qy: i32,
+    },
+    Drag {
+        fx: i32,
+        fy: i32,
+        tx: i32,
+        ty: i32,
+    },
+    Scroll {
+        qx: i32,
+        qy: i32,
+        dy_sign: i8,
+    },
+    TypeText(String),
+    PressHotkey(Vec<String>),
+    OpenApp(String),
+    Wait,
+    InvokeTool(String, String),
+    Other,
+}
+
+impl ActionSig {
+    fn from_action(action: &AgentAction) -> Self {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 50.0).round() as i32;
+        match action {
+            AgentAction::Click {
+                point,
+                button,
+                double,
+            }
+            | AgentAction::ZoomClick {
+                point,
+                button,
+                double,
+                ..
+            } => Self::Click {
+                qx: q(point.x),
+                qy: q(point.y),
+                button: *button,
+                double: *double,
+            },
+            AgentAction::Move { point } => Self::Move {
+                qx: q(point.x),
+                qy: q(point.y),
+            },
+            AgentAction::Drag { from, to } => Self::Drag {
+                fx: q(from.x),
+                fy: q(from.y),
+                tx: q(to.x),
+                ty: q(to.y),
+            },
+            AgentAction::Scroll { point, delta_y, .. } => Self::Scroll {
+                qx: q(point.x),
+                qy: q(point.y),
+                dy_sign: (*delta_y).signum() as i8,
+            },
+            AgentAction::TypeText { text } => Self::TypeText(text.trim().to_string()),
+            AgentAction::PressHotkey { keys } => {
+                Self::PressHotkey(keys.iter().map(|k| k.trim().to_ascii_lowercase()).collect())
+            }
+            AgentAction::OpenApp { app_name } => Self::OpenApp(app_name.trim().to_lowercase()),
+            AgentAction::Wait { .. } => Self::Wait,
+            AgentAction::InvokeTool {
+                server, tool_name, ..
+            } => Self::InvokeTool(server.clone(), tool_name.clone()),
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Tracks executed actions across turns to catch single repeats, multi-step cycles, and
+/// duplicate text submissions before they burn steps or spam inputs.
+#[derive(Default)]
+struct LoopDetector {
+    history: Vec<ActionSig>,
+    typed_texts: Vec<String>,
+}
+
+impl LoopDetector {
+    /// Check whether appending `action` would violate loop or duplicate-submission bounds.
+    /// Does NOT mutate history until `record` is called after the action is allowed.
+    fn check_before(&self, action: &AgentAction, unchanged_streak: u32) -> Option<String> {
+        let sig = ActionSig::from_action(action);
+        let mut probe = self.history.clone();
+        probe.push(sig.clone());
+        let len = probe.len();
+
+        // 1. Consecutive identical single action (>= 3)
+        if len >= REPEATED_ACTION_LIMIT
+            && probe[len - REPEATED_ACTION_LIMIT..]
+                .iter()
+                .all(|s| s == &sig)
+        {
+            return Some(format!(
+                "Loop detected: repeated identical action {REPEATED_ACTION_LIMIT} times"
+            ));
+        }
+
+        // 2. Duplicate identical TypeText submission (>= 3 total in same task, or back-to-back identical TypeText)
+        if let ActionSig::TypeText(ref txt) = sig
+            && !txt.is_empty()
+        {
+            let prior = self.typed_texts.iter().filter(|t| *t == txt).count();
+            let back_to_back = self.history.last() == Some(&sig);
+            if prior >= 3 || back_to_back {
+                return Some(format!(
+                    "Loop detected: prevented duplicate text submission ({} prior identical entries)",
+                    prior
+                ));
+            }
+        }
+
+        // 3. Multi-step repeating cycles of period 2..=4 (e.g., [Click, TypeText] x 3)
+        for period in 2..=4usize {
+            let needed = period * 3;
+            if len >= needed {
+                let tail = &probe[len - needed..];
+                let a = &tail[..period];
+                let b = &tail[period..period * 2];
+                let c = &tail[period * 2..];
+                if a == b && b == c {
+                    return Some(format!(
+                        "Loop detected: repeating {period}-step action cycle 3 times"
+                    ));
+                }
+            }
+            // When the screen has not progressed for >= 2 consecutive turns, halt on the 2nd full repeat.
+            if unchanged_streak >= 2 && len >= period * 2 {
+                let tail = &probe[len - period * 2..];
+                if tail[..period] == tail[period..] {
+                    return Some(format!(
+                        "Loop detected: repeating {period}-step cycle with no screen progress"
+                    ));
+                }
+            }
+        }
+
+        None
+    }
+
+    fn record(&mut self, action: &AgentAction) {
+        let sig = ActionSig::from_action(action);
+        if let ActionSig::TypeText(ref txt) = sig
+            && !txt.is_empty()
+        {
+            self.typed_texts.push(txt.clone());
+        }
+        self.history.push(sig);
+        if self.history.len() > 32 {
+            self.history.remove(0);
+        }
+    }
+}
+
+enum InterruptKind {
+    Stopped,
+    Steered,
+}
+
+enum TeachWaitInterrupt {
+    Stopped,
+    Steered,
+    TimedOut,
+}
+
+/// Core Swoop orchestration engine wiring together platform, model, hybrid MCP/local tools,
 /// privacy masking, steering, audit writer, and policy guard.
 pub struct SwoopEngine {
     platform: Arc<dyn PlatformBackend>,
@@ -88,6 +297,19 @@ pub struct SwoopEngine {
     audit_writer: Option<Arc<JsonlAuditWriter>>,
     observer: Option<StateObserver>,
     action_observer: Option<ActionObserver>,
+    teach_observer: Option<TeachObserver>,
+    aim_observer: Option<AimHook>,
+    initial_history: Vec<TurnRecord>,
+    user_preferences: Vec<String>,
+    preference_observer: Option<PreferenceObserver>,
+    live_screen: Option<tokio::sync::watch::Receiver<Option<LiveScreenObservation>>>,
+}
+
+#[derive(Clone)]
+pub struct LiveScreenObservation {
+    pub frame: Arc<ScreenFrame>,
+    pub captured_at: Instant,
+    pub text: String,
 }
 
 impl SwoopEngine {
@@ -106,6 +328,12 @@ impl SwoopEngine {
             audit_writer: None,
             observer: None,
             action_observer: None,
+            teach_observer: None,
+            aim_observer: None,
+            initial_history: Vec::new(),
+            user_preferences: Vec::new(),
+            preference_observer: None,
+            live_screen: None,
         }
     }
 
@@ -124,6 +352,14 @@ impl SwoopEngine {
         self
     }
 
+    pub fn with_live_screen(
+        mut self,
+        observations: tokio::sync::watch::Receiver<Option<LiveScreenObservation>>,
+    ) -> Self {
+        self.live_screen = Some(observations);
+        self
+    }
+
     pub fn with_audit_writer(mut self, writer: Arc<JsonlAuditWriter>) -> Self {
         self.audit_writer = Some(writer);
         self
@@ -139,6 +375,31 @@ impl SwoopEngine {
         self
     }
 
+    pub fn with_teach_observer(mut self, observer: TeachObserver) -> Self {
+        self.teach_observer = Some(observer);
+        self
+    }
+
+    pub fn with_aim_observer(mut self, observer: AimHook) -> Self {
+        self.aim_observer = Some(observer);
+        self
+    }
+
+    pub fn with_initial_history(mut self, history: Vec<TurnRecord>) -> Self {
+        self.initial_history = history;
+        self
+    }
+
+    pub fn with_user_preferences(mut self, prefs: Vec<String>) -> Self {
+        self.user_preferences = prefs;
+        self
+    }
+
+    pub fn with_preference_observer(mut self, observer: PreferenceObserver) -> Self {
+        self.preference_observer = Some(observer);
+        self
+    }
+
     fn notify(&self, state: AgentState, detail: &str) {
         if let Some(obs) = &self.observer {
             obs(state, detail);
@@ -151,6 +412,244 @@ impl SwoopEngine {
         }
     }
 
+    fn notify_teach(&self, event: TeachEvent) {
+        if let Some(obs) = &self.teach_observer {
+            obs(event);
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.platform.is_cancelled() || self.steering.is_stop_requested()
+    }
+
+    /// Wait asynchronously until emergency stop or a steering revision change occurs.
+    async fn wait_for_interrupt(&self, plan_revision: u64) -> InterruptKind {
+        let cancel_notify = self.platform.cancel_notify();
+        let steer_notify = self.steering.notifier();
+        loop {
+            if self.is_stopped() {
+                return InterruptKind::Stopped;
+            }
+            if self.steering.revision() != plan_revision {
+                return InterruptKind::Steered;
+            }
+            tokio::select! {
+                _ = async {
+                    match &cancel_notify {
+                        Some(n) => n.notified().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {}
+                _ = steer_notify.notified() => {}
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+    }
+
+    /// Race any async future (model planning, waits, sleeps) against immediate stop or steering.
+    async fn run_cancellable<F, T>(
+        &self,
+        plan_revision: u64,
+        fut: F,
+    ) -> std::result::Result<T, InterruptKind>
+    where
+        F: Future<Output = T>,
+    {
+        if self.is_stopped() {
+            return Err(InterruptKind::Stopped);
+        }
+        if self.steering.revision() != plan_revision {
+            return Err(InterruptKind::Steered);
+        }
+        tokio::select! {
+            biased;
+            kind = self.wait_for_interrupt(plan_revision) => Err(kind),
+            val = fut => Ok(val),
+        }
+    }
+
+    /// Cancellable condition-based sleep: wakes immediately on stop, steering, or timeout.
+    async fn sleep_cancellable(&self, plan_revision: u64, dur: Duration) -> Option<InterruptKind> {
+        self.run_cancellable(plan_revision, tokio::time::sleep(dur))
+            .await
+            .err()
+    }
+
+    /// Condition-based `Wait` action: instead of blindly sleeping 5-10 seconds, polls every
+    /// ~120ms and returns early as soon as the foreground window changes or screen visibly updates.
+    async fn execute_smart_wait(
+        &self,
+        millis: u64,
+        plan_revision: u64,
+        baseline_frame: &ScreenFrame,
+        baseline_target: &InputTarget,
+    ) -> Option<InterruptKind> {
+        let clamped_ms = millis.clamp(50, 6000);
+        let deadline = Instant::now() + Duration::from_millis(clamped_ms);
+        // Always honor a tiny initial beat so animations can begin.
+        let initial = Duration::from_millis(clamped_ms.min(120));
+        if let Some(kind) = self.sleep_cancellable(plan_revision, initial).await {
+            return Some(kind);
+        }
+        while Instant::now() < deadline {
+            if let Ok(cur_target) = self.platform.input_target()
+                && !baseline_target.same_window(&cur_target)
+            {
+                return None;
+            }
+            if baseline_frame.bytes.len() >= 16
+                && let Ok(probe_raw) = self.platform.capture_primary().await
+                && let Ok(probe) = probe_raw.into_comparable()
+                && frame_difference(baseline_frame, &probe).is_some_and(|d| d >= 0.004)
+            {
+                return None;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let step = remaining.min(Duration::from_millis(120));
+            if step.is_zero() {
+                break;
+            }
+            if let Some(kind) = self.sleep_cancellable(plan_revision, step).await {
+                return Some(kind);
+            }
+        }
+        None
+    }
+
+    /// Check whether physical user input occurred since `baseline_ms`. If `auto_resume_idle_ms`
+    /// is configured, wait until the user finishes before returning `Ok(new_baseline)`.
+    async fn check_user_takeover(
+        &self,
+        session_id: Uuid,
+        options: &RunOptions,
+        baseline_ms: u64,
+        step_index: u32,
+        total_cost_usd: f64,
+        audit_events: &mut Vec<AuditEvent>,
+    ) -> std::result::Result<u64, TaskReport> {
+        if options.dry_run || options.teach_mode {
+            return Ok(baseline_ms);
+        }
+        let current_user_input = self.platform.last_user_input_ms();
+        if current_user_input <= baseline_ms {
+            return Ok(baseline_ms);
+        }
+
+        let msg = "User physical input detected; yielded desktop control".to_string();
+        info!(%session_id, "{msg}");
+        audit_events.push(AuditEvent::new(
+            session_id,
+            AuditCategory::UserTakeover,
+            msg.clone(),
+        ));
+        self.notify(AgentState::UserTakeover, &msg);
+
+        if let Some(idle_ms) = options.auto_resume_idle_ms {
+            let wait_start = Instant::now();
+            while !self.platform.is_user_idle(idle_ms) {
+                if self.is_stopped() || wait_start.elapsed() > Duration::from_secs(15) {
+                    return Err(self.finalize_report(
+                        session_id,
+                        AgentState::UserTakeover,
+                        msg,
+                        step_index,
+                        total_cost_usd,
+                        std::mem::take(audit_events),
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let refreshed = self.platform.last_user_input_ms();
+            info!(%session_id, "user idle; auto-resuming with fresh screen observation");
+            Ok(refreshed)
+        } else {
+            Err(self.finalize_report(
+                session_id,
+                AgentState::UserTakeover,
+                msg,
+                step_index,
+                total_cost_usd,
+                std::mem::take(audit_events),
+            ))
+        }
+    }
+
+    /// Wait in Teach / Guide mode until the user physically clicks, scrolls, or presses a key,
+    /// then wait briefly for the screen to finish settling before capturing the next observation.
+    async fn wait_for_teach_user_step(
+        &self,
+        plan_revision: u64,
+        wait_baseline_ms: u64,
+        baseline_frame: &ScreenFrame,
+    ) -> std::result::Result<(Option<ScreenFrame>, Option<f32>), TeachWaitInterrupt> {
+        let deadline = Instant::now() + TEACH_WAIT_TIMEOUT;
+        loop {
+            if self.is_stopped() {
+                self.notify_teach(TeachEvent::ClearGuide);
+                return Err(TeachWaitInterrupt::Stopped);
+            }
+            if self.steering.revision() != plan_revision {
+                self.notify_teach(TeachEvent::ClearGuide);
+                return Err(TeachWaitInterrupt::Steered);
+            }
+            if self.platform.last_user_input_ms() > wait_baseline_ms {
+                self.notify_teach(TeachEvent::Settling);
+                // Let the user's click/key release or quick follow-up settle (bounded 1.2s).
+                let idle_deadline = Instant::now() + Duration::from_millis(1200);
+                while !self.platform.is_user_idle(200) && Instant::now() < idle_deadline {
+                    if self.is_stopped() {
+                        self.notify_teach(TeachEvent::ClearGuide);
+                        return Err(TeachWaitInterrupt::Stopped);
+                    }
+                    if self.steering.revision() != plan_revision {
+                        self.notify_teach(TeachEvent::ClearGuide);
+                        return Err(TeachWaitInterrupt::Steered);
+                    }
+                    tokio::time::sleep(Duration::from_millis(45)).await;
+                }
+
+                // Wait for UI animation / menu / dialog opening to stabilize.
+                let mut settled_frame: Option<ScreenFrame> = None;
+                let mut prev_probe = baseline_frame.clone();
+                let mut best_diff: Option<f32> = None;
+                for attempt in 0..5 {
+                    if let Some(kind) = self
+                        .sleep_cancellable(plan_revision, Duration::from_millis(85))
+                        .await
+                    {
+                        self.notify_teach(TeachEvent::ClearGuide);
+                        return Err(match kind {
+                            InterruptKind::Stopped => TeachWaitInterrupt::Stopped,
+                            InterruptKind::Steered => TeachWaitInterrupt::Steered,
+                        });
+                    }
+                    if let Ok(raw) = self.platform.capture_primary().await
+                        && let Ok(cmp) = raw.into_comparable()
+                    {
+                        let d_from_start = frame_difference(baseline_frame, &cmp);
+                        let d_step = frame_difference(&prev_probe, &cmp).unwrap_or(0.0);
+                        if let Some(d) = d_from_start {
+                            best_diff = Some(best_diff.map_or(d, |cur| cur.max(d)));
+                        }
+                        let empty_mock = cmp.bytes.is_empty();
+                        prev_probe = cmp.clone();
+                        settled_frame = Some(cmp);
+                        if empty_mock || (attempt >= 1 && d_step < 0.004) {
+                            break;
+                        }
+                    }
+                }
+                self.notify_teach(TeachEvent::ClearGuide);
+                return Ok((settled_frame, best_diff));
+            }
+            if Instant::now() >= deadline {
+                self.notify_teach(TeachEvent::ClearGuide);
+                return Err(TeachWaitInterrupt::TimedOut);
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     fn finalize_report(
         &self,
         session_id: Uuid,
@@ -160,6 +659,7 @@ impl SwoopEngine {
         total_cost_usd: f64,
         audit_events: Vec<AuditEvent>,
     ) -> TaskReport {
+        self.notify_teach(TeachEvent::ClearGuide);
         if let Some(writer) = &self.audit_writer {
             let _ = writer.write_batch(&audit_events);
         }
@@ -173,14 +673,57 @@ impl SwoopEngine {
         }
     }
 
-    /// Run a user instruction through the Plan -> Mask -> Policy -> Verify -> Execute loop,
-    /// supporting hybrid GUI + MCP tools, mid-turn steering, pre-action visual checks, and takeover.
+    fn finish_stopped(
+        &self,
+        session_id: Uuid,
+        step_index: u32,
+        total_cost_usd: f64,
+        mut audit_events: Vec<AuditEvent>,
+    ) -> TaskReport {
+        let summary = "Stopped immediately by user emergency stop".to_string();
+        warn!(%session_id, "task aborted by stop signal");
+        audit_events.push(AuditEvent::new(
+            session_id,
+            AuditCategory::SessionEnded,
+            summary.clone(),
+        ));
+        self.notify(AgentState::Paused, &summary);
+        self.finalize_report(
+            session_id,
+            AgentState::Paused,
+            summary,
+            step_index,
+            total_cost_usd,
+            audit_events,
+        )
+    }
+
+    /// Run a user instruction through the Fast-Path / Plan -> Mask -> Policy -> Verify -> Execute
+    /// -> Post-Verify loop with instant async cancellation, per-action focus/policy guards,
+    /// multi-step loop detection, hybrid MCP/local tools, mid-turn steering, and user takeover.
     pub async fn run_task(&self, instruction: &str, options: RunOptions) -> Result<TaskReport> {
         let session_id = Uuid::new_v4();
         self.platform.reset_cancel();
         self.steering.reset();
+        let task_revision = self.steering.revision();
         let mut last_seen_user_input = self.platform.last_user_input_ms();
         let mut live_instruction = instruction.to_string();
+
+        // Activate low-latency persistent DXGI/GDI capture only for the lifetime of this task.
+        struct ActiveCaptureGuard<'a>(&'a dyn PlatformBackend, bool);
+        impl Drop for ActiveCaptureGuard<'_> {
+            fn drop(&mut self) {
+                if self.1 {
+                    self.0.set_active_capture(false);
+                }
+            }
+        }
+        let _capture_guard = if !options.dry_run {
+            self.platform.set_active_capture(true);
+            ActiveCaptureGuard(self.platform.as_ref(), true)
+        } else {
+            ActiveCaptureGuard(self.platform.as_ref(), false)
+        };
 
         let mut audit_events = vec![AuditEvent::new(
             session_id,
@@ -193,27 +736,245 @@ impl SwoopEngine {
 
         let mut step_index: u32 = 0;
         let mut total_cost_usd: f64 = 0.0;
-        let mut last_action: Option<AgentAction> = None;
-        let mut repeat_count: u32 = 0;
-        let mut history: Vec<TurnRecord> = Vec::new();
+        let mut loop_detector = LoopDetector::default();
+        let mut history: Vec<TurnRecord> = self.initial_history.clone();
+        let mut working_notes: Vec<String> = Vec::new();
+        let mut user_preferences: Vec<String> = self.user_preferences.clone();
         let mut next_high_res = false;
         let mut unchanged_streak: u32 = 0;
+        let mut consecutive_look_closer: u32 = 0;
+        let mut total_look_closer: u32 = 0;
+        let mut empty_plan_retries: u32 = 0;
+        let mut plan_error_retries: u32 = 0;
+        let mut exec_error_streak: u32 = 0;
+        let mut turn_counter: u32 = 0;
+        let mut last_missed_click: Option<NormalizedPoint> = None;
+        let mut last_pointer_point: Option<NormalizedPoint> = None;
+        let mut reusable_frame: Option<(ScreenFrame, Instant)> = None;
         let is_admin = self.platform.is_elevated();
 
+        // Discover registered local & MCP tools once per task so the planner receives
+        // full first-class parameter schemas (not just plain-text descriptions).
+        let registered_servers = self.tools.server_names();
+        let tool_descriptors = if registered_servers.is_empty() {
+            Vec::new()
+        } else {
+            self.tools.list_all_tools().await
+        };
+        let available_tools: Vec<String> = tool_descriptors
+            .iter()
+            .map(|t| format!("{}:{} — {}", t.server, t.name, t.description))
+            .collect();
+
+        // Stage 2: Deterministic local fast-path for simple unambiguous single-step commands in live mode.
+        if !options.dry_run
+            && !options.teach_mode
+            && let Some(fp) = fast_path::match_local_fast_path(instruction)
+        {
+            let can_run_fast = match &fp.action {
+                AgentAction::InvokeTool { server, .. } => {
+                    registered_servers.iter().any(|s| s == server)
+                }
+                _ => true,
+            };
+            if can_run_fast {
+                let target = self.platform.input_target()?;
+                let ctx = ActionContext {
+                    foreground_process: target.window.process_name.clone(),
+                    foreground_title: target.window.title.clone(),
+                    step_index,
+                    session_cost_usd: total_cost_usd,
+                };
+                if self.policy.check_limits(&ctx).is_ok()
+                    && matches!(
+                        self.policy.evaluate(&fp.action, &ctx),
+                        PolicyDecision::Allow
+                    )
+                {
+                    info!(%session_id, label = %fp.label, "executing local fast-path without LLM round-trip");
+                    self.notify(AgentState::Acting, &fp.label);
+                    self.notify_action(&fp.action);
+                    match &fp.action {
+                        AgentAction::OpenApp { app_name } => {
+                            let guard_fn =
+                                || !self.is_stopped() && self.steering.revision() == task_revision;
+                            let result = self
+                                .platform
+                                .execute_checked(&fp.action, &target, &guard_fn)
+                                .await;
+                            let action_returned = result.is_ok();
+                            let revision_is_current = self.steering.revision() == task_revision;
+                            step_index += 1;
+                            if action_returned {
+                                self.platform.invalidate_frame_cache();
+                                audit_events.push(AuditEvent::new(
+                                    session_id,
+                                    AuditCategory::ActionExecuted,
+                                    format!("Executed {:?} (fast_path=true)", fp.action),
+                                ));
+                            }
+                            let after = self.platform.input_target().unwrap_or_default();
+                            let app_focused = action_returned
+                                && self.platform.app_is_focused(app_name, &after.window);
+                            if app_focused && revision_is_current {
+                                let summary = format!(
+                                    "{} (foreground: [{}] {})",
+                                    fp.label,
+                                    after.window.process_name.as_deref().unwrap_or("unknown"),
+                                    after.window.title.as_deref().unwrap_or("untitled")
+                                );
+                                audit_events.push(AuditEvent::new(
+                                    session_id,
+                                    AuditCategory::UiEffectObserved,
+                                    format!("Fast-path open_app focused '{app_name}'"),
+                                ));
+                                audit_events.push(AuditEvent::new(
+                                    session_id,
+                                    AuditCategory::SessionEnded,
+                                    summary.clone(),
+                                ));
+                                self.notify(AgentState::Idle, &summary);
+                                return Ok(self.finalize_report(
+                                    session_id,
+                                    AgentState::Idle,
+                                    summary,
+                                    step_index,
+                                    total_cost_usd,
+                                    audit_events,
+                                ));
+                            }
+                            if !app_focused || !revision_is_current {
+                                audit_events.push(AuditEvent::new(
+                                    session_id,
+                                    AuditCategory::ActionEffectUnknown,
+                                    format!(
+                                        "Fast-path open_app '{app_name}' returned={}, focused={}, task_revision_current={revision_is_current}",
+                                        action_returned, app_focused
+                                    ),
+                                ));
+                            }
+                            history.push(TurnRecord {
+                                thought: "Attempted direct local open_app fast-path".into(),
+                                actions_summary: format!("OpenApp({app_name})"),
+                                outcome: format!(
+                                    "open_app returned={}, focused={}, foreground is [{}] {}. Inspect current state before continuing.{}",
+                                    action_returned,
+                                    app_focused,
+                                    after.window.process_name.as_deref().unwrap_or("unknown"),
+                                    after.window.title.as_deref().unwrap_or("untitled"),
+                                    if revision_is_current {
+                                        String::new()
+                                    } else {
+                                        " The user's instruction changed while it was running, so follow the updated instruction.".to_string()
+                                    }
+                                ),
+                                image_data_url: None,
+                                call_id: Some("call_fast_0".into()),
+                                tool_name: Some("open_app".into()),
+                                tool_arguments: Some(
+                                    serde_json::json!({ "app_name": app_name }).to_string(),
+                                ),
+                            });
+                        }
+                        AgentAction::InvokeTool {
+                            server,
+                            tool_name,
+                            arguments,
+                        } if self.steering.revision() == task_revision => {
+                            let result = self
+                                .tools
+                                .invoke(server, tool_name, arguments.clone())
+                                .await;
+                            step_index += 1;
+                            match result {
+                                Ok(out) => {
+                                    audit_events.push(AuditEvent::new(
+                                            session_id,
+                                            if out.success {
+                                                AuditCategory::ActionExecuted
+                                            } else {
+                                                AuditCategory::Error
+                                            },
+                                            format!(
+                                                "Fast-path tool {server}:{tool_name} returned success={}",
+                                                out.success
+                                            ),
+                                        ));
+                                    if self.steering.revision() == task_revision && out.success {
+                                        let summary = format!("{} — {}", fp.label, out.message);
+                                        audit_events.push(AuditEvent::new(
+                                            session_id,
+                                            AuditCategory::SessionEnded,
+                                            summary.clone(),
+                                        ));
+                                        self.notify(AgentState::Idle, &summary);
+                                        return Ok(self.finalize_report(
+                                            session_id,
+                                            AgentState::Idle,
+                                            summary,
+                                            step_index,
+                                            total_cost_usd,
+                                            audit_events,
+                                        ));
+                                    }
+                                    audit_events.push(AuditEvent::new(
+                                            session_id,
+                                            AuditCategory::ActionEffectUnknown,
+                                            format!(
+                                                "Fast-path tool {server}:{tool_name} returned success={} without task-level verification",
+                                                out.success
+                                            ),
+                                        ));
+                                    history.push(TurnRecord {
+                                            thought: if self.steering.revision() != task_revision {
+                                                "A user update arrived while the fast-path tool was running.".into()
+                                            } else {
+                                                "The fast-path tool did not report success.".into()
+                                            },
+                                            actions_summary: format!("{}:{tool_name}", server),
+                                            outcome: format!(
+                                                "Tool returned success={}: {}. Inspect current state before continuing.",
+                                                out.success, out.message
+                                            ),
+                                            image_data_url: None,
+                                            call_id: Some("call_fast_0".into()),
+                                            tool_name: Some(tool_name.clone()),
+                                            tool_arguments: Some(arguments.to_string()),
+                                        });
+                                }
+                                Err(err) => {
+                                    audit_events.push(AuditEvent::new(
+                                            session_id,
+                                            AuditCategory::ActionEffectUnknown,
+                                            format!(
+                                                "Fast-path tool {server}:{tool_name} failed with an unknown external effect"
+                                            ),
+                                        ));
+                                    history.push(TurnRecord {
+                                            thought: "The fast-path tool call failed after dispatch may have started.".into(),
+                                            actions_summary: format!("{}:{tool_name}", server),
+                                            outcome: format!(
+                                                "Tool call returned an error ({err:#}); its external effect is unknown. Inspect current state before any retry."
+                                            ),
+                                            image_data_url: None,
+                                            call_id: Some("call_fast_0".into()),
+                                            tool_name: Some(tool_name.clone()),
+                                            tool_arguments: Some(arguments.to_string()),
+                                        });
+                                }
+                            }
+                        }
+                        AgentAction::InvokeTool { .. } => {}
+                        _ => {}
+                    }
+                }
+            }
+        }
+
         'outer: loop {
-            if self.platform.is_cancelled() || self.steering.is_stop_requested() {
-                let summary = "Stopped immediately by user emergency stop".to_string();
-                warn!(%session_id, "task aborted by stop signal");
-                audit_events.push(AuditEvent::new(
+            if self.is_stopped() {
+                return Ok(self.finish_stopped(
                     session_id,
-                    AuditCategory::SessionEnded,
-                    summary.clone(),
-                ));
-                self.notify(AgentState::Paused, &summary);
-                return Ok(self.finalize_report(
-                    session_id,
-                    AgentState::Paused,
-                    summary,
                     step_index,
                     total_cost_usd,
                     audit_events,
@@ -223,60 +984,36 @@ impl SwoopEngine {
             if let Some(update) = self.steering.take_pending_steering() {
                 info!(%session_id, steering = %update, "applying mid-turn steering update");
                 live_instruction = format!("{live_instruction}\nUser mid-turn update: {update}");
+                reusable_frame = None;
             }
 
-            let current_user_input = self.platform.last_user_input_ms();
-            if !options.dry_run && step_index > 0 && current_user_input > last_seen_user_input {
-                let msg = "User physical input detected; yielded desktop control".to_string();
-                info!(%session_id, "{msg}");
-                audit_events.push(AuditEvent::new(
-                    session_id,
-                    AuditCategory::UserTakeover,
-                    msg.clone(),
-                ));
-                self.notify(AgentState::UserTakeover, &msg);
-
-                if let Some(idle_ms) = options.auto_resume_idle_ms {
-                    let wait_start = Instant::now();
-                    while !self.platform.is_user_idle(idle_ms) {
-                        if self.platform.is_cancelled()
-                            || self.steering.is_stop_requested()
-                            || wait_start.elapsed() > Duration::from_secs(15)
-                        {
-                            return Ok(self.finalize_report(
-                                session_id,
-                                AgentState::UserTakeover,
-                                msg,
-                                step_index,
-                                total_cost_usd,
-                                audit_events,
-                            ));
-                        }
-                        tokio::time::sleep(Duration::from_millis(60)).await;
-                    }
-                    last_seen_user_input = self.platform.last_user_input_ms();
-                    info!(%session_id, "user idle; auto-resuming with fresh screen observation");
-                } else {
-                    return Ok(self.finalize_report(
+            if step_index > 0 {
+                match self
+                    .check_user_takeover(
                         session_id,
-                        AgentState::UserTakeover,
-                        msg,
+                        &options,
+                        last_seen_user_input,
                         step_index,
                         total_cost_usd,
-                        audit_events,
-                    ));
+                        &mut audit_events,
+                    )
+                    .await
+                {
+                    Ok(updated) => last_seen_user_input = updated,
+                    Err(report) => return Ok(report),
                 }
             }
 
-            let fg = self.platform.foreground_window()?;
-            let ctx = ActionContext {
+            let fg_target = self.platform.input_target()?;
+            let fg = fg_target.window.clone();
+            let top_ctx = ActionContext {
                 foreground_process: fg.process_name.clone(),
                 foreground_title: fg.title.clone(),
                 step_index,
                 session_cost_usd: total_cost_usd,
             };
 
-            if let Err(limit_err) = self.policy.check_limits(&ctx) {
+            if let Err(limit_err) = self.policy.check_limits(&top_ctx) {
                 warn!(%session_id, error = %limit_err, "policy limit reached");
                 audit_events.push(AuditEvent::new(
                     session_id,
@@ -296,9 +1033,22 @@ impl SwoopEngine {
 
             let plan_revision = self.steering.revision();
             self.notify(AgentState::Planning, &live_instruction);
-            let raw_frame = self.platform.capture_primary().await?;
+
+            // Reuse fresh settled frame from the previous turn if still within 150ms,
+            // otherwise grab from continuous local frame cache (or fresh OS capture).
+            let raw_frame = if let Some((cached, captured_at)) = reusable_frame.take()
+                && captured_at.elapsed() <= Duration::from_millis(150)
+                && !next_high_res
+            {
+                cached
+            } else {
+                let raw = self.platform.capture_primary_cached(80).await?;
+                raw.into_comparable()?
+            };
+
             if step_index == 0 {
-                // Baseline user input after prompt submission so Enter/Send release does not trigger false takeover.
+                // Baseline user input right before planning so prompt Enter release is ignored,
+                // while any physical click/key DURING model.plan() triggers instant UserTakeover!
                 last_seen_user_input = self.platform.last_user_input_ms();
             }
 
@@ -329,40 +1079,171 @@ impl SwoopEngine {
                 None
             };
 
-            let plan = self
-                .model
-                .plan(&PlanRequest {
-                    instruction: live_instruction.clone(),
-                    step_index,
-                    frame: model_frame,
-                    foreground_process: fg.process_name.clone(),
-                    foreground_title: fg.title.clone(),
-                    foreground_elevated: fg.is_elevated,
-                    is_admin,
-                    high_res: use_high_res,
-                    history: history.clone(),
-                })
-                .await?;
+            // Self-correction vision assist: if the previous click had no visible effect on its
+            // target, draw a crisp red crosshair ONLY on the model-bound screenshot AND attach a
+            // 2× enlarged PrecisionCrop around that region so the model can correct its aim.
+            let mut miss_cross_hint: Option<String> = None;
+            let mut zoom_crop: Option<ZoomCropAttachment> = None;
+            if let Some(missed_pt) = last_missed_click.take() {
+                if draw_miss_cross(&mut model_frame, missed_pt) {
+                    miss_cross_hint = Some(
+                        "A RED CROSSHAIR on the full screenshot marks where your previous ineffective click landed. Inspect how far it missed the intended button and adjust your coordinates accordingly.".to_string(),
+                    );
+                }
+                if let Ok(crop) = PrecisionCrop::extract(&model_frame, missed_pt, 2.0, 86) {
+                    let sw = crop.source_width.max(1) as f32;
+                    let sh = crop.source_height.max(1) as f32;
+                    zoom_crop = Some(ZoomCropAttachment {
+                        data_url: crop.encoded.to_data_url(),
+                        caption:
+                            "2x zoomed crop around your previous missed click (red crosshair)."
+                                .to_string(),
+                        region_norm: Some([
+                            crop.left as f32 / sw,
+                            crop.top as f32 / sh,
+                            (crop.left + crop.crop_width) as f32 / sw,
+                            (crop.top + crop.crop_height) as f32 / sh,
+                        ]),
+                    });
+                }
+            } else if use_high_res
+                && let Some(pt) = last_pointer_point
+                && let Ok(crop) = PrecisionCrop::extract(&model_frame, pt, 2.0, 88)
+            {
+                let sw = crop.source_width.max(1) as f32;
+                let sh = crop.source_height.max(1) as f32;
+                zoom_crop = Some(ZoomCropAttachment {
+                    data_url: crop.encoded.to_data_url(),
+                    caption: "2x zoomed crop around the recent interaction area.".to_string(),
+                    region_norm: Some([
+                        crop.left as f32 / sw,
+                        crop.top as f32 / sh,
+                        (crop.left + crop.crop_width) as f32 / sw,
+                        (crop.top + crop.crop_height) as f32 / sh,
+                    ]),
+                });
+            }
 
-            total_cost_usd += plan.estimated_cost_usd;
+            let req_instruction = if options.teach_mode {
+                format!(
+                    "{live_instruction}\n[TEACH MODE: Guide the user one step at a time without controlling mouse or keyboard. Return a SINGLE next action (click/drag/scroll/type_text/press_hotkey/open_app/annotate) to highlight where the user should act, with a brief clear thought in the user's language explaining what to do. Wait for the next screenshot after the user acts. Call finish alone once the goal is reached.]"
+                )
+            } else {
+                live_instruction.clone()
+            };
 
+            let (sent_img_w, sent_img_h) =
+                self.model.sent_image_dimensions(&model_frame, use_high_res);
+            let model_coord_space = self.model.coordinate_space();
+            let live_screen_context = self.live_screen.as_ref().and_then(|screen| {
+                let observation = screen.borrow().clone()?;
+                (observation.captured_at.elapsed() <= Duration::from_secs(5)
+                    && frame_difference(&model_frame, &observation.frame)
+                        .is_some_and(|diff| diff < 0.002))
+                .then_some(observation.text)
+            });
+
+            let req = PlanRequest {
+                instruction: req_instruction,
+                step_index,
+                frame: model_frame,
+                foreground_process: fg.process_name.clone(),
+                foreground_title: fg.title.clone(),
+                foreground_elevated: fg.is_elevated,
+                is_admin,
+                high_res: use_high_res,
+                history: history.clone(),
+                available_tools: available_tools.clone(),
+                tool_descriptors: tool_descriptors.clone(),
+                zoom_crop,
+                miss_cross_hint,
+                working_notes: working_notes.clone(),
+                live_screen_context,
+                user_preferences: user_preferences.clone(),
+                on_aim: if options.dry_run || options.teach_mode {
+                    None
+                } else {
+                    self.aim_observer.clone()
+                },
+            };
+
+            // Spawn streaming planner concurrently so completed tool calls / `act.steps` execute
+            // immediately while remaining tokens are still streaming. Dropping `plan_guard` aborts
+            // the in-flight HTTP stream instantly on stop, steering, takeover, or screen change.
+            struct AbortOnDrop(Option<tokio::task::JoinHandle<Result<()>>>);
+            impl Drop for AbortOnDrop {
+                fn drop(&mut self) {
+                    if let Some(h) = self.0.take() {
+                        h.abort();
+                    }
+                }
+            }
+            let (stream_tx, mut stream_rx) = tokio::sync::mpsc::unbounded_channel();
+            let model_for_stream = self.model.clone();
+            let mut plan_guard = AbortOnDrop(Some(tokio::spawn(async move {
+                model_for_stream.plan_stream(&req, stream_tx).await
+            })));
+
+            let before_batch_target = self.platform.input_target()?;
+            let mut plan_thought = String::new();
+            let mut received_actions: usize = 0;
             let mut turn_executed: Vec<String> = Vec::new();
+            let mut turn_executed_actions: Vec<AgentAction> = Vec::new();
+            let mut turn_tool_outputs: Vec<String> = Vec::new();
+            let mut target_patches: Vec<PatchSnapshot> = Vec::new();
+            let mut turn_last_click: Option<NormalizedPoint> = None;
+            let mut opened_apps: Vec<String> = Vec::new();
             let mut turn_had_gui_action = false;
             let mut turn_dry_run = options.dry_run || options.teach_mode;
+            let mut skipped_trailing_finish = false;
+            let mut aborted_reason: Option<String> = None;
+            let mut pending_inter_step_gap: Option<(Instant, u64)> = None;
 
-            for mut action in plan.actions {
-                if self.platform.is_cancelled() || self.steering.is_stop_requested() {
-                    let summary = "Stopped immediately by user emergency stop".to_string();
-                    audit_events.push(AuditEvent::new(
+            loop {
+                let next_event = match self.run_cancellable(plan_revision, stream_rx.recv()).await {
+                    Ok(Some(ev)) => ev,
+                    Ok(None) => break,
+                    Err(InterruptKind::Stopped) => {
+                        return Ok(self.finish_stopped(
+                            session_id,
+                            step_index,
+                            total_cost_usd,
+                            audit_events,
+                        ));
+                    }
+                    Err(InterruptKind::Steered) => {
+                        info!(%session_id, "mid-turn steering interrupted in-flight stream; re-planning");
+                        if turn_executed.is_empty() {
+                            continue 'outer;
+                        }
+                        aborted_reason = Some(
+                            "cancelled remaining streamed steps due to user mid-turn steering"
+                                .to_string(),
+                        );
+                        break;
+                    }
+                };
+
+                let mut action = match next_event {
+                    PlanStreamEvent::Completed {
+                        thought,
+                        estimated_cost_usd,
+                    } => {
+                        plan_thought = thought;
+                        total_cost_usd += estimated_cost_usd;
+                        break;
+                    }
+                    PlanStreamEvent::Action(action) => {
+                        received_actions += 1;
+                        empty_plan_retries = 0;
+                        plan_error_retries = 0;
+                        action
+                    }
+                };
+
+                if self.is_stopped() {
+                    return Ok(self.finish_stopped(
                         session_id,
-                        AuditCategory::SessionEnded,
-                        summary.clone(),
-                    ));
-                    self.notify(AgentState::Paused, &summary);
-                    return Ok(self.finalize_report(
-                        session_id,
-                        AgentState::Paused,
-                        summary,
                         step_index,
                         total_cost_usd,
                         audit_events,
@@ -371,25 +1252,155 @@ impl SwoopEngine {
 
                 if self.steering.revision() != plan_revision {
                     info!(%session_id, "mid-turn steering invalidated remaining queued steps; re-planning");
+                    if turn_executed.is_empty() {
+                        continue 'outer;
+                    }
+                    aborted_reason = Some(
+                        "cancelled remaining streamed steps due to user mid-turn steering"
+                            .to_string(),
+                    );
+                    break;
+                }
+
+                // The planner streams actions as soon as it has enough tokens. Before the
+                // first action, verify that the desktop still matches the frame it saw. A user
+                // or another app may have changed the screen while the model was thinking.
+                if received_actions == 1
+                    && let Ok(current_frame) = self.platform.capture_primary_cached(0).await
+                    && let Ok(current_frame) = current_frame.into_comparable()
+                    && frame_difference(&raw_frame, &current_frame)
+                        .is_some_and(|difference| difference >= 0.004)
+                {
+                    info!(%session_id, "desktop changed during planning; discarding stale streamed plan");
                     continue 'outer;
                 }
 
+                // Re-check physical user takeover BEFORE EVERY SINGLE ACTION in a streamed batch!
+                match self
+                    .check_user_takeover(
+                        session_id,
+                        &options,
+                        last_seen_user_input,
+                        step_index,
+                        total_cost_usd,
+                        &mut audit_events,
+                    )
+                    .await
+                {
+                    Ok(updated) => last_seen_user_input = updated,
+                    Err(report) => return Ok(report),
+                }
+
+                // Handle LookCloser with strict loop/budget protection.
                 if matches!(action, AgentAction::LookCloser) {
-                    next_high_res = true;
-                    turn_executed.push("LookCloser".into());
-                    history.push(TurnRecord {
-                        thought: plan.thought.clone(),
-                        actions_summary: "LookCloser".into(),
-                        outcome: "Providing a sharper high-resolution screenshot next.".into(),
-                        image_data_url: None,
-                    });
-                    if history.len() > 8 {
-                        history.remove(0);
+                    consecutive_look_closer += 1;
+                    total_look_closer += 1;
+                    let look_cap = self.policy.config().max_steps_per_task.max(2);
+                    if consecutive_look_closer > MAX_CONSECUTIVE_LOOK_CLOSER
+                        || use_high_res
+                        || total_look_closer >= look_cap
+                    {
+                        let summary =
+                            "Loop detected: repeated look_closer without taking action".to_string();
+                        warn!(%session_id, "{summary}");
+                        audit_events.push(AuditEvent::new(
+                            session_id,
+                            AuditCategory::Error,
+                            summary.clone(),
+                        ));
+                        self.notify(AgentState::Error, &summary);
+                        return Ok(self.finalize_report(
+                            session_id,
+                            AgentState::Error,
+                            summary,
+                            step_index,
+                            total_cost_usd,
+                            audit_events,
+                        ));
                     }
+                    next_high_res = true;
+                    turn_counter += 1;
+                    push_history(
+                        &mut history,
+                        TurnRecord {
+                            thought: plan_thought.clone(),
+                            actions_summary: "LookCloser".into(),
+                            outcome: "Providing a sharper high-resolution screenshot next.".into(),
+                            image_data_url: None,
+                            call_id: Some(format!("call_turn_{turn_counter}")),
+                            tool_name: Some("look_closer".into()),
+                            tool_arguments: Some("{}".into()),
+                        },
+                    );
                     continue 'outer;
+                }
+                consecutive_look_closer = 0;
+
+                if let AgentAction::TakeNote { ref note } = action {
+                    let clean = truncate_chars(note, 220);
+                    if !clean.is_empty() {
+                        working_notes.push(clean.clone());
+                        if working_notes.len() > 10 {
+                            working_notes.remove(0);
+                        }
+                    }
+                    turn_executed_actions.push(action.clone());
+                    turn_executed.push(format!("TakeNote({clean})"));
+                    continue;
+                }
+
+                if let AgentAction::Remember { ref preference } = action {
+                    let clean = truncate_chars(preference, 160);
+                    if !clean.is_empty() && !is_sensitive_preference(&clean) {
+                        if !user_preferences.iter().any(|p| p == &clean) {
+                            user_preferences.push(clean.clone());
+                            if user_preferences.len() > 16 {
+                                user_preferences.remove(0);
+                            }
+                        }
+                        if let Some(obs) = &self.preference_observer {
+                            obs(&clean);
+                        }
+                    }
+                    turn_executed_actions.push(action.clone());
+                    turn_executed.push(format!("Remember({clean})"));
+                    continue;
+                }
+
+                if let AgentAction::Blocked { summary } = action {
+                    warn!(%session_id, %summary, "model reported task blocked");
+                    audit_events.push(AuditEvent::new(
+                        session_id,
+                        AuditCategory::Error,
+                        format!("Blocked: {summary}"),
+                    ));
+                    self.notify(AgentState::Error, &summary);
+                    return Ok(self.finalize_report(
+                        session_id,
+                        AgentState::Error,
+                        summary,
+                        step_index,
+                        total_cost_usd,
+                        audit_events,
+                    ));
                 }
 
                 if let AgentAction::Finish { summary } = action {
+                    // Never accept Finish inside the same batch right after a mutating action:
+                    // verify the resulting screenshot first so we never claim unverified success!
+                    if !turn_executed.is_empty() {
+                        skipped_trailing_finish = true;
+                        break;
+                    }
+                    // Capture cost from any trailing Completed event already queued before returning.
+                    while let Ok(ev) = stream_rx.try_recv() {
+                        if let PlanStreamEvent::Completed {
+                            estimated_cost_usd, ..
+                        } = ev
+                        {
+                            total_cost_usd += estimated_cost_usd;
+                        }
+                    }
                     info!(%session_id, steps = step_index, "task finished");
                     audit_events.push(AuditEvent::new(
                         session_id,
@@ -407,61 +1418,289 @@ impl SwoopEngine {
                     ));
                 }
 
-                if last_action.as_ref() == Some(&action) {
-                    repeat_count += 1;
-                    if repeat_count >= REPEATED_ACTION_LIMIT {
-                        let summary = format!(
-                            "Loop detected: repeated identical action {REPEATED_ACTION_LIMIT} times"
-                        );
-                        warn!(%session_id, "{summary}");
-                        audit_events.push(AuditEvent::new(
-                            session_id,
-                            AuditCategory::Error,
-                            summary.clone(),
-                        ));
-                        self.notify(AgentState::Error, &summary);
-                        return Ok(self.finalize_report(
-                            session_id,
-                            AgentState::Error,
-                            summary,
-                            step_index,
-                            total_cost_usd,
-                            audit_events,
-                        ));
-                    }
-                } else {
-                    last_action = Some(action.clone());
-                    repeat_count = 1;
+                // Multi-step cycle, identical repeat, and duplicate TypeText loop guard.
+                if !options.teach_mode
+                    && let Some(loop_err) = loop_detector.check_before(&action, unchanged_streak)
+                {
+                    warn!(%session_id, "{loop_err}");
+                    audit_events.push(AuditEvent::new(
+                        session_id,
+                        AuditCategory::Error,
+                        loop_err.clone(),
+                    ));
+                    self.notify(AgentState::Error, &loop_err);
+                    return Ok(self.finalize_report(
+                        session_id,
+                        AgentState::Error,
+                        loop_err,
+                        step_index,
+                        total_cost_usd,
+                        audit_events,
+                    ));
                 }
 
+                // Re-query LIVE foreground window & focus BEFORE EVERY action in the batch!
+                let live_target = self.platform.input_target()?;
+                let live_ctx = ActionContext {
+                    foreground_process: live_target.window.process_name.clone(),
+                    foreground_title: live_target.window.title.clone(),
+                    step_index,
+                    session_cost_usd: total_cost_usd,
+                };
+
+                // Re-enforce max_steps_per_task and budget BEFORE EVERY action (zero batch overrun!).
+                if let Err(limit_err) = self.policy.check_limits(&live_ctx) {
+                    warn!(%session_id, error = %limit_err, "policy limit reached mid-batch");
+                    audit_events.push(AuditEvent::new(
+                        session_id,
+                        AuditCategory::PolicyBlocked,
+                        limit_err.to_string(),
+                    ));
+                    self.notify(AgentState::Error, &limit_err.to_string());
+                    return Ok(self.finalize_report(
+                        session_id,
+                        AgentState::Error,
+                        limit_err.to_string(),
+                        step_index,
+                        total_cost_usd,
+                        audit_events,
+                    ));
+                }
+
+                // Normalize any legacy programmatic `ZoomClick` directly into a standard `Click`
+                // without issuing a second conflicting synchronous LLM round-trip.
+                if let AgentAction::ZoomClick {
+                    point,
+                    button,
+                    double,
+                    ..
+                } = action
+                {
+                    action = AgentAction::Click {
+                        point,
+                        button,
+                        double,
+                    };
+                }
+
+                // Pre-action visual verification for clicks against the planned frame.
                 if let AgentAction::Click { ref mut point, .. } = action {
                     if options.verify_before_click
                         && let Some(patch) = PatchSnapshot::capture(&raw_frame, *point, 24)
                     {
-                        let fresh = self.platform.capture_primary().await?;
+                        let fresh = self.platform.capture_primary().await?.into_comparable()?;
                         if let VerificationOutcome::Changed { similarity } =
                             patch.verify_against(&fresh, 0.80)
                         {
                             info!(
                                 %session_id,
                                 similarity,
-                                "pre-action visual verification detected screen change; re-planning"
+                                "pre-action visual verification detected screen change; aborting remaining batch to re-plan"
                             );
+                            reusable_frame = Some((fresh, Instant::now()));
+                            if !turn_executed.is_empty() {
+                                aborted_reason = Some(format!(
+                                    "cancelled remaining streamed step(s) because target pixels changed before click (similarity={similarity:.2}); inspect updated screen before retrying"
+                                ));
+                                break;
+                            }
                             continue 'outer;
                         }
                     }
-                    if options.enable_uia_snap
-                        && let Some(snapped) = self.platform.snap_control_at(*point)
-                    {
-                        *point = snapped;
+                    if options.enable_uia_snap {
+                        let platform_for_snap = self.platform.clone();
+                        let pt_copy = *point;
+                        if let Ok(Some(snapped)) = tokio::task::spawn_blocking(move || {
+                            platform_for_snap.snap_control_at(pt_copy)
+                        })
+                        .await
+                        {
+                            *point = snapped;
+                        }
                     }
                 }
 
-                match self.policy.evaluate(&action, &ctx) {
+                // Evaluate safety policy against the LIVE foreground window right before execution!
+                match self.policy.evaluate(&action, &live_ctx) {
                     PolicyDecision::Allow => {
+                        if options.teach_mode
+                            && !options.dry_run
+                            && !matches!(
+                                action,
+                                AgentAction::InvokeTool { .. } | AgentAction::Wait { .. }
+                            )
+                        {
+                            // In Teach mode we display the model's human-readable explanation on
+                            // screen, so finish reading any trailing Completed event to populate
+                            // `plan_thought` before rendering the guide callout.
+                            while plan_thought.is_empty() {
+                                match self.run_cancellable(plan_revision, stream_rx.recv()).await {
+                                    Ok(Some(PlanStreamEvent::Completed {
+                                        thought,
+                                        estimated_cost_usd,
+                                    })) => {
+                                        plan_thought = thought;
+                                        total_cost_usd += estimated_cost_usd;
+                                        break;
+                                    }
+                                    Ok(Some(PlanStreamEvent::Action(_))) => {}
+                                    Ok(None) => break,
+                                    Err(InterruptKind::Stopped) => {
+                                        return Ok(self.finish_stopped(
+                                            session_id,
+                                            step_index,
+                                            total_cost_usd,
+                                            audit_events,
+                                        ));
+                                    }
+                                    Err(InterruptKind::Steered) => continue 'outer,
+                                }
+                            }
+                            let guide_text =
+                                format_teach_instruction(step_index + 1, &action, &plan_thought);
+                            let wait_baseline_ms = self.platform.last_user_input_ms();
+                            self.notify(AgentState::WaitingConfirm, &guide_text);
+                            self.notify_action(&action);
+                            self.notify_teach(TeachEvent::ShowGuide {
+                                step: step_index + 1,
+                                action: action.clone(),
+                                instruction: guide_text.clone(),
+                            });
+
+                            audit_events.push(AuditEvent::new(
+                                session_id,
+                                AuditCategory::ActionExecuted,
+                                format!("Teach guide step {}: {}", step_index + 1, guide_text),
+                            ));
+
+                            match self
+                                .wait_for_teach_user_step(
+                                    plan_revision,
+                                    wait_baseline_ms,
+                                    &raw_frame,
+                                )
+                                .await
+                            {
+                                Ok((settled_frame, global_diff)) => {
+                                    last_seen_user_input = self.platform.last_user_input_ms();
+                                    let after_target =
+                                        self.platform.input_target().unwrap_or_default();
+                                    let window_changed = !live_target.same_window(&after_target);
+                                    if let Some(after) = settled_frame {
+                                        reusable_frame = Some((after, Instant::now()));
+                                    }
+                                    step_index += 1;
+                                    let mut outcome = format!(
+                                        "Guided user ({guide_text}); user performed action"
+                                    );
+                                    if window_changed {
+                                        outcome.push_str(&format!(
+                                            " — foreground window changed to [{}] {}",
+                                            after_target
+                                                .window
+                                                .process_name
+                                                .as_deref()
+                                                .unwrap_or("unknown"),
+                                            after_target
+                                                .window
+                                                .title
+                                                .as_deref()
+                                                .unwrap_or("untitled")
+                                        ));
+                                    } else if let Some(d) = global_diff
+                                        && d >= 0.004
+                                    {
+                                        outcome.push_str(&format!(
+                                            " — screen visibly changed ({:.1}% diff)",
+                                            d * 100.0
+                                        ));
+                                    } else {
+                                        outcome.push_str(
+                                            " — inspect the new screenshot carefully to guide the next step",
+                                        );
+                                    }
+                                    push_history(
+                                        &mut history,
+                                        TurnRecord {
+                                            thought: plan_thought.clone(),
+                                            actions_summary: format!("Teach({action:?})"),
+                                            outcome,
+                                            image_data_url: turn_thumb,
+                                            call_id: None,
+                                            tool_name: None,
+                                            tool_arguments: None,
+                                        },
+                                    );
+                                    continue 'outer;
+                                }
+                                Err(TeachWaitInterrupt::Stopped) => {
+                                    return Ok(self.finish_stopped(
+                                        session_id,
+                                        step_index,
+                                        total_cost_usd,
+                                        audit_events,
+                                    ));
+                                }
+                                Err(TeachWaitInterrupt::Steered) => {
+                                    info!(%session_id, "mid-turn steering interrupted teach wait; re-planning");
+                                    continue 'outer;
+                                }
+                                Err(TeachWaitInterrupt::TimedOut) => {
+                                    let summary = "Teach mode paused after waiting for user action"
+                                        .to_string();
+                                    audit_events.push(AuditEvent::new(
+                                        session_id,
+                                        AuditCategory::SessionEnded,
+                                        summary.clone(),
+                                    ));
+                                    self.notify(AgentState::Paused, &summary);
+                                    return Ok(self.finalize_report(
+                                        session_id,
+                                        AgentState::Paused,
+                                        summary,
+                                        step_index,
+                                        total_cost_usd,
+                                        audit_events,
+                                    ));
+                                }
+                            }
+                        }
+
                         self.notify(AgentState::Acting, &live_instruction);
                         self.notify_action(&action);
                         let effective_dry_run = options.dry_run || options.teach_mode;
+
+                        // Snapshot local target neighborhood right before GUI pointer actions for post-verification.
+                        match &action {
+                            AgentAction::Click { point, .. } => {
+                                turn_last_click = Some(*point);
+                                last_pointer_point = Some(*point);
+                                if let Some(patch) = PatchSnapshot::capture(&raw_frame, *point, 24)
+                                {
+                                    target_patches.push(patch);
+                                }
+                            }
+                            AgentAction::Move { point } | AgentAction::Scroll { point, .. } => {
+                                last_pointer_point = Some(*point);
+                                if let Some(patch) = PatchSnapshot::capture(&raw_frame, *point, 24)
+                                {
+                                    target_patches.push(patch);
+                                }
+                            }
+                            AgentAction::Drag { from, to } => {
+                                last_pointer_point = Some(*from);
+                                if let Some(p1) = PatchSnapshot::capture(&raw_frame, *from, 24) {
+                                    target_patches.push(p1);
+                                }
+                                if let Some(p2) = PatchSnapshot::capture(&raw_frame, *to, 24) {
+                                    target_patches.push(p2);
+                                }
+                            }
+                            AgentAction::OpenApp { app_name } => {
+                                opened_apps.push(app_name.clone());
+                            }
+                            _ => {}
+                        }
 
                         if let AgentAction::InvokeTool {
                             ref server,
@@ -469,48 +1708,105 @@ impl SwoopEngine {
                             ref arguments,
                         } = action
                         {
-                            let output_summary = if effective_dry_run {
-                                format!("Dry-run MCP tool {server}:{tool_name}")
+                            let (output_summary, audit_category) = if effective_dry_run {
+                                (
+                                    format!("Dry-run tool {server}:{tool_name}"),
+                                    AuditCategory::ActionExecuted,
+                                )
                             } else {
-                                let out = self
+                                match self
                                     .tools
                                     .invoke(server, tool_name, arguments.clone())
-                                    .await?;
-                                format!(
-                                    "Tool {server}:{tool_name} (success={}): {}",
-                                    out.success, out.message
-                                )
+                                    .await
+                                {
+                                    Ok(out) => {
+                                        let category = if out.success {
+                                            AuditCategory::ActionExecuted
+                                        } else {
+                                            AuditCategory::ActionEffectUnknown
+                                        };
+                                        let output = if out.success {
+                                            format!(
+                                                "Tool {server}:{tool_name} (success=true): {}",
+                                                truncate_chars(&out.message, 4000)
+                                            )
+                                        } else {
+                                            format!(
+                                                "Tool {server}:{tool_name} returned success=false. Its external effect is unknown. Inspect current state before any retry. Result: {}",
+                                                truncate_chars(&out.message, 4000)
+                                            )
+                                        };
+                                        (output, category)
+                                    }
+                                    Err(err) => {
+                                        warn!(
+                                            %session_id,
+                                            server,
+                                            tool_name,
+                                            error = %err,
+                                            "tool invocation failed; feeding error observation back to model"
+                                        );
+                                        (
+                                            format!(
+                                                "Tool {server}:{tool_name} failed after dispatch may have started. Its external effect is unknown. Inspect current state before any retry. Error: {err}"
+                                            ),
+                                            AuditCategory::ActionEffectUnknown,
+                                        )
+                                    }
+                                }
                             };
-                            live_instruction =
-                                format!("{live_instruction}\nTool result: {output_summary}");
+                            // Keep tool outputs strictly in structured tool-result history,
+                            // NEVER mutating `live_instruction` (prevents prompt injection & bloat).
+                            exec_error_streak = 0;
+                            turn_tool_outputs.push(output_summary.clone());
+                            loop_detector.record(&action);
+                            turn_executed_actions.push(action.clone());
                             turn_executed.push(output_summary.clone());
                             step_index += 1;
-                            audit_events.push(AuditEvent::new(
+                            let mut event = AuditEvent::new(
                                 session_id,
-                                AuditCategory::ActionExecuted,
-                                output_summary,
-                            ));
-                        } else {
-                            self.platform
-                                .execute_action(&action, effective_dry_run)
-                                .await?;
+                                audit_category,
+                                format!("Tool {server}:{tool_name} returned"),
+                            );
+                            event.target_app = live_target.window.process_name.clone();
+                            audit_events.push(event);
+                            if self.steering.revision() != plan_revision {
+                                aborted_reason = Some(
+                                    "user input changed while a tool call was in flight; its result was recorded and the remaining plan was cancelled".into(),
+                                );
+                                break;
+                            }
+                        } else if let AgentAction::Wait { millis } = action {
                             turn_dry_run = effective_dry_run;
-                            turn_had_gui_action = true;
-                            if !effective_dry_run {
-                                // Brief inter-step rhythm for multi-step `act` batches.
-                                let step_gap_ms = match &action {
-                                    AgentAction::Click { .. }
-                                    | AgentAction::Drag { .. }
-                                    | AgentAction::Scroll { .. }
-                                    | AgentAction::PressHotkey { .. } => 90,
-                                    AgentAction::TypeText { .. } => 70,
-                                    AgentAction::OpenApp { .. } => 250,
-                                    _ => 0,
-                                };
-                                if step_gap_ms > 0 {
-                                    tokio::time::sleep(Duration::from_millis(step_gap_ms)).await;
+                            if !effective_dry_run
+                                && let Some(kind) = self
+                                    .execute_smart_wait(
+                                        millis,
+                                        plan_revision,
+                                        &raw_frame,
+                                        &live_target,
+                                    )
+                                    .await
+                            {
+                                match kind {
+                                    InterruptKind::Stopped => {
+                                        return Ok(self.finish_stopped(
+                                            session_id,
+                                            step_index,
+                                            total_cost_usd,
+                                            audit_events,
+                                        ));
+                                    }
+                                    InterruptKind::Steered => {
+                                        aborted_reason = Some(
+                                            "wait interrupted by mid-turn steering".to_string(),
+                                        );
+                                        break;
+                                    }
                                 }
                             }
+                            loop_detector.record(&action);
+                            turn_executed_actions.push(action.clone());
                             turn_executed.push(format!("{action:?}"));
                             step_index += 1;
                             audit_events.push(AuditEvent::new(
@@ -518,6 +1814,126 @@ impl SwoopEngine {
                                 AuditCategory::ActionExecuted,
                                 format!("Executed {:?} (dry_run={})", action, effective_dry_run),
                             ));
+                        } else {
+                            // Apply remaining inter-step rhythm only when a second GUI action
+                            // arrives faster than the UI settle beat (never sleeps after the last step!).
+                            if !effective_dry_run
+                                && let Some((prev_at, min_gap_ms)) = pending_inter_step_gap.take()
+                            {
+                                let needed = Duration::from_millis(min_gap_ms)
+                                    .saturating_sub(prev_at.elapsed());
+                                if !needed.is_zero()
+                                    && let Some(kind) =
+                                        self.sleep_cancellable(plan_revision, needed).await
+                                {
+                                    match kind {
+                                        InterruptKind::Stopped => {
+                                            return Ok(self.finish_stopped(
+                                                session_id,
+                                                step_index,
+                                                total_cost_usd,
+                                                audit_events,
+                                            ));
+                                        }
+                                        InterruptKind::Steered => {
+                                            aborted_reason = Some(
+                                                "cancelled remaining streamed steps due to mid-turn steering"
+                                                    .to_string(),
+                                            );
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let exec_res = if effective_dry_run {
+                                self.platform.execute_action(&action, true).await
+                            } else {
+                                let guard = || {
+                                    !self.is_stopped() && self.steering.revision() == plan_revision
+                                };
+                                let res = self
+                                    .platform
+                                    .execute_checked(&action, &live_target, &guard)
+                                    .await;
+                                self.platform.invalidate_frame_cache();
+                                res
+                            };
+                            if let Err(err) = exec_res {
+                                if self.is_stopped() {
+                                    return Ok(self.finish_stopped(
+                                        session_id,
+                                        step_index,
+                                        total_cost_usd,
+                                        audit_events,
+                                    ));
+                                }
+                                if self.steering.revision() != plan_revision {
+                                    aborted_reason = Some(
+                                        "cancelled remaining streamed steps due to mid-turn steering"
+                                            .to_string(),
+                                    );
+                                    break;
+                                }
+                                exec_error_streak += 1;
+                                warn!(
+                                    %session_id,
+                                    streak = exec_error_streak,
+                                    error = %err,
+                                    "action execution interrupted; returning observation to model for re-planning"
+                                );
+                                audit_events.push(AuditEvent::new(
+                                    session_id,
+                                    AuditCategory::Error,
+                                    format!("Action {:?} interrupted: {err}", action),
+                                ));
+                                if exec_error_streak >= MAX_EXEC_ERROR_STREAK {
+                                    let summary = format!(
+                                        "Action repeatedly blocked or interrupted ({MAX_EXEC_ERROR_STREAK} times): {err}"
+                                    );
+                                    self.notify(AgentState::Error, &summary);
+                                    return Ok(self.finalize_report(
+                                        session_id,
+                                        AgentState::Error,
+                                        summary,
+                                        step_index,
+                                        total_cost_usd,
+                                        audit_events,
+                                    ));
+                                }
+                                if turn_executed.is_empty() {
+                                    turn_executed.push(format!("{action:?} (interrupted)"));
+                                }
+                                aborted_reason = Some(format!(
+                                    "action {:?} was interrupted ({err}); inspect the fresh screenshot and live foreground window before continuing",
+                                    action
+                                ));
+                                break;
+                            }
+                            exec_error_streak = 0;
+                            turn_dry_run = effective_dry_run;
+                            turn_had_gui_action = true;
+                            loop_detector.record(&action);
+                            turn_executed_actions.push(action.clone());
+                            turn_executed.push(format!("{action:?}"));
+                            step_index += 1;
+                            audit_events.push(AuditEvent::new(
+                                session_id,
+                                AuditCategory::ActionExecuted,
+                                format!("Executed {:?} (dry_run={})", action, effective_dry_run),
+                            ));
+
+                            let gap_ms = match &action {
+                                AgentAction::Click { .. }
+                                | AgentAction::Drag { .. }
+                                | AgentAction::Scroll { .. }
+                                | AgentAction::PressHotkey { .. } => 55,
+                                AgentAction::TypeText { .. } => 45,
+                                AgentAction::OpenApp { .. } => 140,
+                                _ => 0,
+                            };
+                            if !effective_dry_run && gap_ms > 0 {
+                                pending_inter_step_gap = Some((Instant::now(), gap_ms));
+                            }
                         }
                     }
                     PolicyDecision::RequireConfirmation { risk, reason } => {
@@ -557,57 +1973,690 @@ impl SwoopEngine {
                 }
             }
 
-            // Dynamic screen settle + honest screen-diff feedback into multi-turn conversation history.
+            // Reconcile the background streaming planner task after the receive loop ends.
+            if aborted_reason.is_none()
+                && !skipped_trailing_finish
+                && let Some(handle) = plan_guard.0.take()
+            {
+                match self.run_cancellable(plan_revision, handle).await {
+                    Ok(Ok(Ok(()))) => {}
+                    Ok(Ok(Err(err))) => {
+                        if received_actions == 0 {
+                            let msg = format!("{err:#}");
+                            if is_recoverable_plan_error(&msg)
+                                && plan_error_retries < MAX_PLAN_ERROR_RETRIES
+                            {
+                                plan_error_retries += 1;
+                                warn!(
+                                    %session_id,
+                                    retry = plan_error_retries,
+                                    error = %msg,
+                                    "recoverable model output error; feeding observation back to re-plan"
+                                );
+                                push_history(
+                                    &mut history,
+                                    TurnRecord {
+                                        thought: String::new(),
+                                        actions_summary: "(invalid tool call)".into(),
+                                        outcome: format!(
+                                            "ERROR: Your previous response could not be parsed or executed ({msg}). Return a valid tool call with coordinates strictly inside the declared coordinate space."
+                                        ),
+                                        image_data_url: None,
+                                        call_id: None,
+                                        tool_name: None,
+                                        tool_arguments: None,
+                                    },
+                                );
+                                continue 'outer;
+                            }
+                            return Err(err);
+                        }
+                        aborted_reason = Some(format!(
+                            "model stream ended with error after executing {} step(s) ({err})",
+                            turn_executed.len()
+                        ));
+                    }
+                    Ok(Err(join_err)) => {
+                        if received_actions == 0 {
+                            return Err(anyhow::anyhow!("planner task panicked: {join_err}"));
+                        }
+                        aborted_reason = Some(format!("planner task ended early ({join_err})"));
+                    }
+                    Err(InterruptKind::Stopped) => {
+                        return Ok(self.finish_stopped(
+                            session_id,
+                            step_index,
+                            total_cost_usd,
+                            audit_events,
+                        ));
+                    }
+                    Err(InterruptKind::Steered) => {
+                        if turn_executed.is_empty() {
+                            continue 'outer;
+                        }
+                        aborted_reason = Some("interrupted by user mid-turn steering".to_string());
+                    }
+                }
+            }
+            // Drop `plan_guard` explicitly to abort any still-open HTTP SSE stream immediately.
+            drop(plan_guard);
+
+            // Guard against empty action responses so missing tool calls NEVER count as finished.
+            if received_actions == 0 && aborted_reason.is_none() {
+                empty_plan_retries += 1;
+                if empty_plan_retries > MAX_EMPTY_PLAN_RETRIES {
+                    let summary = "Model returned no executable tool calls; task aborted without claiming success".to_string();
+                    audit_events.push(AuditEvent::new(
+                        session_id,
+                        AuditCategory::Error,
+                        summary.clone(),
+                    ));
+                    self.notify(AgentState::Error, &summary);
+                    return Ok(self.finalize_report(
+                        session_id,
+                        AgentState::Error,
+                        summary,
+                        step_index,
+                        total_cost_usd,
+                        audit_events,
+                    ));
+                }
+                push_history(
+                    &mut history,
+                    TurnRecord {
+                        thought: plan_thought.clone(),
+                        actions_summary: "(no tool called)".into(),
+                        outcome: "ERROR: You returned no tool call. Call an action tool, blocked, or finish (alone, only after verification).".into(),
+                        image_data_url: None,
+                        call_id: None,
+                        tool_name: None,
+                        tool_arguments: None,
+                    },
+                );
+                continue 'outer;
+            }
+
+            // Honest post-action verification: combine dense local target patch diff +
+            // foreground window/focus transition + global diff, with fast adaptive settle.
+            let mut ui_effect_observed = None;
             if !turn_executed.is_empty() {
-                let outcome = if turn_had_gui_action && !turn_dry_run {
-                    let mut best_diff = 0.0_f32;
-                    let mut prev_probe = raw_frame.clone();
-                    for attempt in 0..4 {
-                        tokio::time::sleep(Duration::from_millis(85)).await;
-                        if let Ok(after) = self.platform.capture_primary().await {
-                            let d_from_start = frame_diff_ratio(&raw_frame, &after);
-                            let d_step = frame_diff_ratio(&prev_probe, &after);
-                            best_diff = best_diff.max(d_from_start);
-                            prev_probe = after;
-                            // Once screen visibly changed AND stabilized, stop waiting immediately!
-                            if attempt >= 1 && best_diff >= 0.006 && d_step < 0.004 {
-                                break;
+                let mut outcome = if let Some(reason) = aborted_reason {
+                    format!(
+                        "partially executed {} step(s); {reason}",
+                        turn_executed.len()
+                    )
+                } else if turn_had_gui_action && !turn_dry_run {
+                    let initial_settle_ms = if !opened_apps.is_empty() { 110 } else { 55 };
+                    if let Some(InterruptKind::Stopped) = self
+                        .sleep_cancellable(plan_revision, Duration::from_millis(initial_settle_ms))
+                        .await
+                    {
+                        return Ok(self.finish_stopped(
+                            session_id,
+                            step_index,
+                            total_cost_usd,
+                            audit_events,
+                        ));
+                    }
+
+                    let mut settled_frame = self
+                        .platform
+                        .capture_primary()
+                        .await
+                        .ok()
+                        .and_then(|f| f.into_comparable().ok());
+
+                    // Optional single follow-up check only if first probe showed motion still settling.
+                    if let Some(ref first_after) = settled_frame {
+                        let initial_global =
+                            frame_difference(&raw_frame, first_after).unwrap_or(0.0);
+                        let initial_local: usize = target_patches
+                            .iter()
+                            .filter_map(|p| p.changed_pixels(first_after))
+                            .max()
+                            .unwrap_or(0);
+                        if initial_global >= 0.004 || initial_local >= 4 {
+                            if let Some(InterruptKind::Stopped) = self
+                                .sleep_cancellable(plan_revision, Duration::from_millis(65))
+                                .await
+                            {
+                                return Ok(self.finish_stopped(
+                                    session_id,
+                                    step_index,
+                                    total_cost_usd,
+                                    audit_events,
+                                ));
+                            }
+                            if let Ok(raw2) = self.platform.capture_primary().await
+                                && let Ok(cmp2) = raw2.into_comparable()
+                            {
+                                settled_frame = Some(cmp2);
                             }
                         }
                     }
-                    if best_diff >= 0.004 {
-                        unchanged_streak = 0;
-                        format!(
-                            "done ({} step(s)); screen visibly changed ({:.1}% diff).",
-                            turn_executed.len(),
-                            best_diff * 100.0
-                        )
+
+                    let after_target = self.platform.input_target().unwrap_or_default();
+                    let window_changed = !before_batch_target.same_window(&after_target);
+                    let focus_or_caret_changed = !before_batch_target.same_recipient(&after_target)
+                        || before_batch_target.caret != after_target.caret;
+
+                    let (global_diff, max_target_px) = if let Some(ref after) = settled_frame {
+                        let gd = frame_difference(&raw_frame, after);
+                        let local_px = target_patches
+                            .iter()
+                            .filter_map(|p| p.changed_pixels(after))
+                            .max();
+                        (gd, local_px)
+                    } else {
+                        (None, None)
+                    };
+
+                    // Cache settled frame so the next turn starts immediately without a duplicate capture.
+                    if let Some(after) = settled_frame {
+                        reusable_frame = Some((after, Instant::now()));
+                    }
+
+                    let mut parts = vec![format!("executed {} step(s)", turn_executed.len())];
+
+                    // Explicit OpenApp focus verification.
+                    let mut open_app_verified = false;
+                    for app in &opened_apps {
+                        if self.platform.app_is_focused(app, &after_target.window) {
+                            open_app_verified = true;
+                            parts.push(format!(
+                                "app '{app}' is now focused ([{}] {})",
+                                after_target
+                                    .window
+                                    .process_name
+                                    .as_deref()
+                                    .unwrap_or("unknown"),
+                                after_target.window.title.as_deref().unwrap_or("untitled")
+                            ));
+                        } else {
+                            parts.push(format!(
+                                "WARNING: requested app '{app}' is NOT in foreground (current: [{}] {}); inspect the live screenshot or try another visible entry point",
+                                after_target
+                                    .window
+                                    .process_name
+                                    .as_deref()
+                                    .unwrap_or("unknown"),
+                                after_target
+                                    .window
+                                    .title
+                                    .as_deref()
+                                    .unwrap_or("untitled")
+                            ));
+                        }
+                    }
+
+                    let effective_change = if !target_patches.is_empty() {
+                        let target_px = max_target_px.unwrap_or(0);
+                        let g_pct = global_diff.unwrap_or(0.0) * 100.0;
+                        if target_px >= 4 {
+                            parts.push(format!(
+                                "target area changed ({target_px} px near click; {g_pct:.1}% full-screen diff)"
+                            ));
+                            true
+                        } else if window_changed {
+                            parts.push(format!(
+                                "foreground window changed to [{}] {}",
+                                after_target
+                                    .window
+                                    .process_name
+                                    .as_deref()
+                                    .unwrap_or("unknown"),
+                                after_target.window.title.as_deref().unwrap_or("untitled")
+                            ));
+                            true
+                        } else if focus_or_caret_changed {
+                            parts.push(format!(
+                                "input focus/caret changed ({g_pct:.1}% full-screen diff)"
+                            ));
+                            true
+                        } else if global_diff.is_some_and(|d| d >= 0.002) {
+                            // Clicking a button (e.g. Send / tab / sidebar item) commonly updates
+                            // another area of the window while the button itself stays static.
+                            // Report the observed change objectively; NEVER flag as missed or draw a red cross!
+                            parts.push(format!(
+                                "full screen changed ({g_pct:.1}% diff; {target_px} px near click) — inspect the new screenshot to verify the effect"
+                            ));
+                            true
+                        } else {
+                            unchanged_streak += 1;
+                            parts.push(format!(
+                                "no visible screen or focus change detected ({g_pct:.2}% full-screen diff, {target_px} px near click; attempt #{unchanged_streak}) — adjust target, try a hotkey, or call look_closer"
+                            ));
+                            false
+                        }
+                    } else if open_app_verified || window_changed || focus_or_caret_changed {
+                        if window_changed && opened_apps.is_empty() {
+                            parts.push(format!(
+                                "foreground window changed to [{}] {}",
+                                after_target
+                                    .window
+                                    .process_name
+                                    .as_deref()
+                                    .unwrap_or("unknown"),
+                                after_target.window.title.as_deref().unwrap_or("untitled")
+                            ));
+                        }
+                        true
+                    } else if let Some(d) = global_diff
+                        && d >= 0.001
+                    {
+                        parts.push(format!("screen changed ({:.1}% diff)", d * 100.0));
+                        true
                     } else {
                         unchanged_streak += 1;
-                        format!(
-                            "done ({} step(s)), WARNING: screen UNCHANGED (ineffective attempt #{unchanged_streak}). Do NOT repeat the exact same click — adjust target, use open_app, try a hotkey, or call look_closer.",
-                            turn_executed.len()
-                        )
+                        parts.push(format!(
+                            "no visible screen or focus change detected (attempt #{unchanged_streak})"
+                        ));
+                        false
+                    };
+                    ui_effect_observed = Some(effective_change);
+
+                    if effective_change {
+                        unchanged_streak = 0;
+                        last_missed_click = None;
+                    } else if let Some(pt) = turn_last_click {
+                        // Only draw a red crosshair + attach 2x crop when truly nothing changed.
+                        last_missed_click = Some(pt);
                     }
+
+                    if !turn_tool_outputs.is_empty() {
+                        parts.push(turn_tool_outputs.join("\n"));
+                    }
+                    parts.join("; ")
+                } else if !turn_tool_outputs.is_empty() {
+                    turn_tool_outputs.join("\n")
                 } else {
                     format!(
-                        "done ({} step(s){})",
+                        "executed {} step(s){}",
                         turn_executed.len(),
-                        if turn_dry_run { ", dry_run=true" } else { "" }
+                        if turn_dry_run { " (dry_run=true)" } else { "" }
                     )
                 };
 
-                history.push(TurnRecord {
-                    thought: plan.thought.clone(),
-                    actions_summary: turn_executed.join(" -> "),
-                    outcome,
-                    image_data_url: turn_thumb,
-                });
-                if history.len() > 8 {
-                    history.remove(0);
+                if turn_had_gui_action && !turn_dry_run {
+                    let (category, status) = match ui_effect_observed {
+                        Some(true) => (
+                            AuditCategory::UiEffectObserved,
+                            "UI changed after the action batch; goal completion still requires task-level verification",
+                        ),
+                        Some(false) | None => (
+                            AuditCategory::ActionEffectUnknown,
+                            "No reliable UI effect was observed after the action batch; inspect current state before retrying",
+                        ),
+                    };
+                    let mut event = AuditEvent::new(
+                        session_id,
+                        category,
+                        format!("GUI action batch: {status}"),
+                    );
+                    event.target_app = before_batch_target.window.process_name.clone();
+                    audit_events.push(event);
+                }
+
+                if skipped_trailing_finish {
+                    outcome.push_str(
+                        "; trailing finish was deferred until the updated screenshot is verified — call finish ALONE if the goal is visibly complete",
+                    );
+                }
+
+                turn_counter += 1;
+                let (tool_name, tool_arguments) = serialize_turn_call(
+                    &turn_executed_actions,
+                    sent_img_w,
+                    sent_img_h,
+                    model_coord_space,
+                );
+                push_history(
+                    &mut history,
+                    TurnRecord {
+                        thought: plan_thought.clone(),
+                        actions_summary: turn_executed.join(" -> "),
+                        outcome,
+                        image_data_url: turn_thumb,
+                        call_id: tool_name
+                            .as_ref()
+                            .map(|_| format!("call_turn_{turn_counter}")),
+                        tool_name,
+                        tool_arguments,
+                    },
+                );
+
+                // Stagnation circuit breaker: do not burn 30 steps when repeated turns change nothing.
+                if !turn_dry_run && unchanged_streak >= MAX_UNCHANGED_STREAK {
+                    let summary = format!(
+                        "Loop detected: {MAX_UNCHANGED_STREAK} consecutive turns produced no target or focus progress"
+                    );
+                    warn!(%session_id, "{summary}");
+                    audit_events.push(AuditEvent::new(
+                        session_id,
+                        AuditCategory::Error,
+                        summary.clone(),
+                    ));
+                    self.notify(AgentState::Error, &summary);
+                    return Ok(self.finalize_report(
+                        session_id,
+                        AgentState::Error,
+                        summary,
+                        step_index,
+                        total_cost_usd,
+                        audit_events,
+                    ));
                 }
             }
         }
+    }
+}
+
+fn push_history(history: &mut Vec<TurnRecord>, record: TurnRecord) {
+    history.push(record);
+    if history.len() > 8 {
+        history.remove(0);
+    }
+}
+
+fn is_sensitive_preference(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "sk-",
+        "api_key",
+        "apikey",
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "密码",
+        "密钥",
+        "验证码",
+        "银行卡",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+fn is_recoverable_plan_error(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    [
+        "invalid json arguments",
+        "tool arguments must be an object",
+        "unknown desktop tool",
+        "unsupported step in act",
+        "missing '",
+        "missing completion summary",
+        "empty action batch",
+        "empty hotkey",
+        "empty app name",
+        "invalid screen coordinates",
+        "outside the current",
+        "outside 0..1000",
+        "normalized coordinate out of range",
+        "模型未返回有效工具调用",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn project_model_coord(
+    pt: NormalizedPoint,
+    img_w: u32,
+    img_h: u32,
+    space: CoordinateSpace,
+) -> Option<(u32, u32)> {
+    match space {
+        CoordinateSpace::Normalized1000 => Some((
+            (pt.x.clamp(0.0, 1.0) * 1000.0).round() as u32,
+            (pt.y.clamp(0.0, 1.0) * 1000.0).round() as u32,
+        )),
+        CoordinateSpace::Pixel => {
+            if img_w == 0 || img_h == 0 {
+                return None;
+            }
+            let x = (pt.x.clamp(0.0, 1.0) * img_w.saturating_sub(1).max(1) as f32).round() as u32;
+            let y = (pt.y.clamp(0.0, 1.0) * img_h.saturating_sub(1).max(1) as f32).round() as u32;
+            Some((x, y))
+        }
+    }
+}
+
+fn serialize_act_step(
+    action: &AgentAction,
+    img_w: u32,
+    img_h: u32,
+    space: CoordinateSpace,
+) -> Option<serde_json::Value> {
+    match action {
+        AgentAction::Click {
+            point,
+            button,
+            double,
+        }
+        | AgentAction::ZoomClick {
+            point,
+            button,
+            double,
+            ..
+        } => {
+            let (x, y) = project_model_coord(*point, img_w, img_h, space)?;
+            let kind = if *double {
+                "double_click"
+            } else if *button == MouseButton::Right {
+                "right_click"
+            } else {
+                "click"
+            };
+            Some(serde_json::json!({ "action": kind, "x": x, "y": y }))
+        }
+        AgentAction::Move { point } => {
+            let (x, y) = project_model_coord(*point, img_w, img_h, space)?;
+            Some(serde_json::json!({ "action": "move", "x": x, "y": y }))
+        }
+        AgentAction::Drag { from, to } => {
+            let (fx, fy) = project_model_coord(*from, img_w, img_h, space)?;
+            let (tx, ty) = project_model_coord(*to, img_w, img_h, space)?;
+            Some(serde_json::json!({
+                "action": "drag",
+                "x": fx,
+                "y": fy,
+                "to_x": tx,
+                "to_y": ty
+            }))
+        }
+        AgentAction::Scroll {
+            point,
+            delta_x,
+            delta_y,
+        } => {
+            let (x, y) = project_model_coord(*point, img_w, img_h, space)?;
+            Some(serde_json::json!({
+                "action": "scroll",
+                "x": x,
+                "y": y,
+                "delta_x": delta_x,
+                "delta_y": delta_y
+            }))
+        }
+        AgentAction::TypeText { text } => {
+            Some(serde_json::json!({ "action": "type_text", "text": text }))
+        }
+        AgentAction::PressHotkey { keys } => {
+            Some(serde_json::json!({ "action": "press_hotkey", "keys": keys }))
+        }
+        AgentAction::OpenApp { app_name } => {
+            Some(serde_json::json!({ "action": "open_app", "app_name": app_name }))
+        }
+        AgentAction::Wait { millis } => {
+            Some(serde_json::json!({ "action": "wait", "millis": millis }))
+        }
+        AgentAction::LookCloser => Some(serde_json::json!({ "action": "look_closer" })),
+        _ => None,
+    }
+}
+
+/// Convert executed actions into a strictly schema-compliant `(tool_name, json_arguments)` pair
+/// projected into the exact `(img_w, img_h, space)` sent on that turn — never leaking internal
+/// `0.0..1.0` normalized floats or Rust enum serialization into assistant tool-call history.
+fn serialize_turn_call(
+    actions: &[AgentAction],
+    img_w: u32,
+    img_h: u32,
+    space: CoordinateSpace,
+) -> (Option<String>, Option<String>) {
+    if actions.is_empty() {
+        return (None, None);
+    }
+    if actions.len() == 1 {
+        let (name, val) = match &actions[0] {
+            AgentAction::Click {
+                point,
+                button,
+                double,
+            }
+            | AgentAction::ZoomClick {
+                point,
+                button,
+                double,
+                ..
+            } => {
+                let Some((x, y)) = project_model_coord(*point, img_w, img_h, space) else {
+                    return (None, None);
+                };
+                (
+                    "click".to_string(),
+                    serde_json::json!({ "x": x, "y": y, "button": button, "double": double }),
+                )
+            }
+            AgentAction::Move { point } => {
+                let Some((x, y)) = project_model_coord(*point, img_w, img_h, space) else {
+                    return (None, None);
+                };
+                ("move".to_string(), serde_json::json!({ "x": x, "y": y }))
+            }
+            AgentAction::Drag { from, to } => {
+                let (Some((fx, fy)), Some((tx, ty))) = (
+                    project_model_coord(*from, img_w, img_h, space),
+                    project_model_coord(*to, img_w, img_h, space),
+                ) else {
+                    return (None, None);
+                };
+                (
+                    "drag".to_string(),
+                    serde_json::json!({ "from_x": fx, "from_y": fy, "to_x": tx, "to_y": ty }),
+                )
+            }
+            AgentAction::Scroll {
+                point,
+                delta_x,
+                delta_y,
+            } => {
+                let Some((x, y)) = project_model_coord(*point, img_w, img_h, space) else {
+                    return (None, None);
+                };
+                (
+                    "scroll".to_string(),
+                    serde_json::json!({ "x": x, "y": y, "delta_x": delta_x, "delta_y": delta_y }),
+                )
+            }
+            AgentAction::TypeText { text } => {
+                ("type_text".to_string(), serde_json::json!({ "text": text }))
+            }
+            AgentAction::PressHotkey { keys } => (
+                "press_hotkey".to_string(),
+                serde_json::json!({ "keys": keys }),
+            ),
+            AgentAction::OpenApp { app_name } => (
+                "open_app".to_string(),
+                serde_json::json!({ "app_name": app_name }),
+            ),
+            AgentAction::Wait { millis } => {
+                ("wait".to_string(), serde_json::json!({ "millis": millis }))
+            }
+            AgentAction::InvokeTool {
+                server,
+                tool_name,
+                arguments,
+            } => (
+                swoop_models::schema::qualified_tool_name(server, tool_name),
+                arguments.clone(),
+            ),
+            AgentAction::TakeNote { note } => {
+                ("take_note".to_string(), serde_json::json!({ "note": note }))
+            }
+            AgentAction::Remember { preference } => (
+                "remember".to_string(),
+                serde_json::json!({ "preference": preference }),
+            ),
+            _ => return (None, None),
+        };
+        return (Some(name), Some(val.to_string()));
+    }
+    let steps: Vec<serde_json::Value> = actions
+        .iter()
+        .filter_map(|a| serialize_act_step(a, img_w, img_h, space))
+        .collect();
+    if steps.is_empty() {
+        return (None, None);
+    }
+    (
+        Some("act".to_string()),
+        Some(serde_json::json!({ "steps": steps }).to_string()),
+    )
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        return trimmed.to_string();
+    }
+    let mut out: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn format_teach_instruction(step: u32, action: &AgentAction, thought: &str) -> String {
+    let action_hint = match action {
+        AgentAction::Annotate { label, .. } => {
+            if !label.trim().is_empty() {
+                return format!("第 {step} 步：{}", truncate_chars(label, 72));
+            }
+            "查看此处".to_string()
+        }
+        AgentAction::Click { double: true, .. } | AgentAction::ZoomClick { double: true, .. } => {
+            "双击此处".to_string()
+        }
+        AgentAction::Click {
+            button: MouseButton::Right,
+            ..
+        }
+        | AgentAction::ZoomClick {
+            button: MouseButton::Right,
+            ..
+        } => "右键点击此处".to_string(),
+        AgentAction::Click { .. } | AgentAction::ZoomClick { .. } => "点击此处".to_string(),
+        AgentAction::Drag { .. } => "按住此处拖拽到目标".to_string(),
+        AgentAction::Scroll { delta_y, .. } => {
+            if *delta_y >= 0 {
+                "在此处向上滚动".to_string()
+            } else {
+                "在此处向下滚动".to_string()
+            }
+        }
+        AgentAction::TypeText { text } => format!("输入「{}」", truncate_chars(text, 24)),
+        AgentAction::PressHotkey { keys } => format!("按快捷键 {}", keys.join("+")),
+        AgentAction::OpenApp { app_name } => format!("打开或切换到「{app_name}」"),
+        _ => "按提示操作".to_string(),
+    };
+
+    let clean_thought = thought.trim();
+    if !clean_thought.is_empty() && !clean_thought.starts_with('{') {
+        format!(
+            "第 {step} 步 · {action_hint}：{}",
+            truncate_chars(clean_thought, 60)
+        )
+    } else {
+        format!("第 {step} 步 · {action_hint}")
     }
 }
 
@@ -694,6 +2743,123 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn detects_multi_step_alternating_loop_and_caps_batch_steps() {
+        struct BatchOverrunModel {
+            profile: ModelProfile,
+        }
+        #[async_trait]
+        impl OperatorModel for BatchOverrunModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, _request: &PlanRequest) -> Result<PlanResponse> {
+                Ok(PlanResponse {
+                    thought: "run 4 steps".into(),
+                    actions: vec![
+                        AgentAction::Click {
+                            point: NormalizedPoint { x: 0.2, y: 0.2 },
+                            button: MouseButton::Left,
+                            double: false,
+                        },
+                        AgentAction::TypeText { text: "hi".into() },
+                        AgentAction::Click {
+                            point: NormalizedPoint { x: 0.8, y: 0.8 },
+                            button: MouseButton::Left,
+                            double: false,
+                        },
+                    ],
+                    estimated_cost_usd: 0.0,
+                })
+            }
+        }
+
+        let platform = Arc::new(MockPlatform::default());
+        let engine = SwoopEngine::new(
+            platform.clone(),
+            Arc::new(BatchOverrunModel {
+                profile: test_profile("cap"),
+            }),
+            PolicyEngine::new(PolicyConfig {
+                max_steps_per_task: 2,
+                ..Default::default()
+            }),
+        );
+
+        let report = engine
+            .run_task(
+                "respect step limit",
+                RunOptions {
+                    dry_run: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.final_state, AgentState::Error);
+        assert_eq!(report.steps_taken, 2);
+        assert_eq!(platform.recorded_actions().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn aborts_in_flight_plan_quickly_on_emergency_stop() {
+        let platform = Arc::new(MockPlatform::default());
+        let p_clone = platform.clone();
+
+        struct SlowModel {
+            profile: ModelProfile,
+            platform: Arc<MockPlatform>,
+        }
+        #[async_trait]
+        impl OperatorModel for SlowModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, _req: &PlanRequest) -> Result<PlanResponse> {
+                let p = self.platform.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    p.trigger_cancel();
+                });
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                Ok(PlanResponse {
+                    thought: "too late".into(),
+                    actions: vec![AgentAction::TypeText { text: "no".into() }],
+                    estimated_cost_usd: 0.0,
+                })
+            }
+        }
+
+        let start = Instant::now();
+        let engine = SwoopEngine::new(
+            platform.clone(),
+            Arc::new(SlowModel {
+                profile: test_profile("slow"),
+                platform: p_clone,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        );
+        let report = engine
+            .run_task(
+                "slow work",
+                RunOptions {
+                    dry_run: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.final_state, AgentState::Paused);
+        assert!(platform.recorded_actions().is_empty());
+        assert!(
+            start.elapsed() < Duration::from_millis(200),
+            "cancellation took {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[tokio::test]
     async fn yields_immediately_on_user_physical_input() {
         let platform = Arc::new(MockPlatform::default());
         let p_clone = platform.clone();
@@ -711,14 +2877,16 @@ mod tests {
                 self.platform.simulate_user_input(999_999);
                 Ok(PlanResponse {
                     thought: "step 1".into(),
-                    actions: vec![AgentAction::Wait { millis: 1 }],
+                    actions: vec![AgentAction::TypeText {
+                        text: "must not execute".into(),
+                    }],
                     estimated_cost_usd: 0.0,
                 })
             }
         }
 
         let engine = SwoopEngine::new(
-            platform,
+            platform.clone(),
             Arc::new(TriggerInputModel {
                 profile: test_profile("takeover"),
                 platform: p_clone,
@@ -737,6 +2905,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(report.final_state, AgentState::UserTakeover);
+        assert!(platform.recorded_actions().is_empty());
     }
 
     #[tokio::test]
@@ -803,6 +2972,123 @@ mod tests {
         assert_eq!(report.final_state, AgentState::Idle);
         assert_eq!(report.summary, "Redirected to Settings");
         assert!(platform.recorded_actions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn steering_between_precheck_and_input_injection_blocks_stale_action() {
+        let steering = Arc::new(SteeringController::new());
+        let triggered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let triggered_in_platform = triggered.clone();
+
+        struct SteerAtInjectionPlatform {
+            inner: MockPlatform,
+            steering: Arc<SteeringController>,
+            triggered: Arc<std::sync::atomic::AtomicBool>,
+        }
+        #[async_trait]
+        impl PlatformBackend for SteerAtInjectionPlatform {
+            fn list_displays(&self) -> Result<Vec<DisplayInfo>> {
+                self.inner.list_displays()
+            }
+            async fn capture_primary(&self) -> Result<ScreenFrame> {
+                self.inner.capture_primary().await
+            }
+            fn foreground_window(&self) -> Result<swoop_platform::ForegroundWindow> {
+                self.inner.foreground_window()
+            }
+            async fn execute_action(&self, action: &AgentAction, dry_run: bool) -> Result<()> {
+                self.inner.execute_action(action, dry_run).await
+            }
+            async fn execute_checked(
+                &self,
+                action: &AgentAction,
+                target: &InputTarget,
+                current: &(dyn Fn() -> bool + Send + Sync),
+            ) -> Result<()> {
+                self.triggered.store(true, Ordering::SeqCst);
+                self.steering.submit_live_input("改成只查看，不要点击");
+                self.inner.execute_checked(action, target, current).await
+            }
+        }
+
+        let platform = Arc::new(SteerAtInjectionPlatform {
+            inner: MockPlatform::default(),
+            steering: steering.clone(),
+            triggered: triggered_in_platform,
+        });
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_in_model = calls.clone();
+        let second_instruction = Arc::new(std::sync::Mutex::new(None::<String>));
+        let second_instruction_in_model = second_instruction.clone();
+
+        struct CorrectAfterSteeringModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+            second_instruction: Arc<std::sync::Mutex<Option<String>>>,
+        }
+        #[async_trait]
+        impl OperatorModel for CorrectAfterSteeringModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, request: &PlanRequest) -> Result<PlanResponse> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(PlanResponse {
+                        thought: "old click plan".into(),
+                        actions: vec![AgentAction::Click {
+                            point: NormalizedPoint { x: 0.5, y: 0.5 },
+                            button: MouseButton::Left,
+                            double: false,
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                } else {
+                    *self.second_instruction.lock().unwrap() = Some(request.instruction.clone());
+                    Ok(PlanResponse {
+                        thought: "continue by observing".into(),
+                        actions: vec![AgentAction::Finish {
+                            summary: "已按改口要求停止点击".into(),
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            platform.clone(),
+            Arc::new(CorrectAfterSteeringModel {
+                profile: test_profile("steer-at-injection"),
+                calls: calls_in_model,
+                second_instruction: second_instruction_in_model,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_steering(steering);
+
+        let report = engine
+            .run_task(
+                "点击按钮",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert!(triggered.load(Ordering::SeqCst));
+        assert!(platform.inner.recorded_actions().is_empty());
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(
+            second_instruction
+                .lock()
+                .unwrap()
+                .as_deref()
+                .is_some_and(|text| text.contains("改成只查看"))
+        );
     }
 
     #[tokio::test]
@@ -929,10 +3215,8 @@ mod tests {
                 &self.profile
             }
             async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
-                // Inside masked 1Password rect (20, 20) must be blacked out before upload!
                 let inside = (20 * 100 + 20) * 4;
                 assert_eq!(&req.frame.bytes[inside..inside + 4], &[16, 12, 12, 255]);
-                // Outside (80, 80) remains visible
                 let outside = (80 * 100 + 80) * 4;
                 assert_eq!(
                     &req.frame.bytes[outside..outside + 4],
@@ -968,7 +3252,12 @@ mod tests {
         #[async_trait]
         impl ToolProvider for EchoProvider {
             async fn list_tools(&self) -> Result<Vec<ToolDescriptor>> {
-                Ok(Vec::new())
+                Ok(vec![ToolDescriptor {
+                    server: "local".into(),
+                    name: "get_status".into(),
+                    description: "Check local status".into(),
+                    input_schema: serde_json::json!({ "type": "object" }),
+                }])
             }
             async fn call_tool(
                 &self,
@@ -1000,6 +3289,11 @@ mod tests {
             async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
                 let n = self.step.fetch_add(1, Ordering::SeqCst);
                 if n == 0 {
+                    assert!(
+                        req.available_tools
+                            .iter()
+                            .any(|t| t.contains("local:get_status"))
+                    );
                     Ok(PlanResponse {
                         thought: "call mcp tool".into(),
                         actions: vec![AgentAction::InvokeTool {
@@ -1010,7 +3304,16 @@ mod tests {
                         estimated_cost_usd: 0.0,
                     })
                 } else {
-                    assert!(req.instruction.contains("result-from-get_status"));
+                    assert!(
+                        !req.instruction.contains("result-from-get_status"),
+                        "untrusted tool output must not be concatenated into User instruction"
+                    );
+                    assert!(
+                        req.history
+                            .last()
+                            .is_some_and(|t| t.outcome.contains("result-from-get_status")),
+                        "tool output must be returned in structured turn history outcome"
+                    );
                     Ok(PlanResponse {
                         thought: "got tool output".into(),
                         actions: vec![AgentAction::Finish {
@@ -1045,5 +3348,823 @@ mod tests {
         assert_eq!(report.final_state, AgentState::Idle);
         assert_eq!(report.steps_taken, 1);
         assert_eq!(report.summary, "Hybrid MCP succeeded");
+    }
+
+    #[tokio::test]
+    async fn teach_mode_guides_user_waits_for_click_and_advances_to_finish() {
+        let platform = Arc::new(MockPlatform::default());
+        let step = Arc::new(AtomicUsize::new(0));
+        struct TeachModel {
+            profile: ModelProfile,
+            step: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl OperatorModel for TeachModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
+                assert!(req.instruction.contains("[TEACH MODE"));
+                let n = self.step.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(PlanResponse {
+                        thought: "点击右上角设置按钮".into(),
+                        actions: vec![AgentAction::Click {
+                            point: NormalizedPoint { x: 0.85, y: 0.12 },
+                            button: MouseButton::Left,
+                            double: false,
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                } else {
+                    assert!(!req.history.is_empty());
+                    assert!(req.history[0].outcome.contains("user performed action"));
+                    Ok(PlanResponse {
+                        thought: "设置页面已打开".into(),
+                        actions: vec![AgentAction::Finish {
+                            summary: "已完成教学指引".into(),
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                }
+            }
+        }
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let events_obs = events.clone();
+        let platform_for_obs = platform.clone();
+
+        let engine = SwoopEngine::new(
+            platform.clone(),
+            Arc::new(TeachModel {
+                profile: test_profile("teach"),
+                step,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_teach_observer(Arc::new(move |ev| {
+            let mut g = events_obs.lock().unwrap();
+            match ev {
+                TeachEvent::ShowGuide {
+                    step, instruction, ..
+                } => {
+                    g.push(format!("show:{step}:{instruction}"));
+                    // Simulate user reading the guide and clicking after a short delay.
+                    let p = platform_for_obs.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(60)).await;
+                        p.simulate_user_input(100);
+                        p.set_user_idle(true);
+                    });
+                }
+                TeachEvent::Settling => g.push("settling".into()),
+                TeachEvent::ClearGuide => g.push("clear".into()),
+            }
+        }));
+
+        let report = engine
+            .run_task(
+                "教我打开设置",
+                RunOptions {
+                    dry_run: false,
+                    teach_mode: true,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert_eq!(report.steps_taken, 1);
+        assert_eq!(report.summary, "已完成教学指引");
+        // Teach mode must NEVER inject OS clicks itself.
+        assert!(platform.recorded_actions().is_empty());
+        let evs = events.lock().unwrap();
+        assert!(
+            evs.iter()
+                .any(|e| e.starts_with("show:1:") && e.contains("点击右上角设置按钮"))
+        );
+        assert!(evs.iter().any(|e| e == "settling"));
+        assert!(evs.iter().any(|e| e == "clear"));
+    }
+
+    #[tokio::test]
+    async fn teach_mode_cancels_cleanly_when_emergency_stop_fires_during_wait() {
+        let platform = Arc::new(MockPlatform::default());
+        struct SingleGuideModel {
+            profile: ModelProfile,
+        }
+        #[async_trait]
+        impl OperatorModel for SingleGuideModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, _req: &PlanRequest) -> Result<PlanResponse> {
+                Ok(PlanResponse {
+                    thought: "点击文件菜单".into(),
+                    actions: vec![AgentAction::Click {
+                        point: NormalizedPoint { x: 0.1, y: 0.05 },
+                        button: MouseButton::Left,
+                        double: false,
+                    }],
+                    estimated_cost_usd: 0.0,
+                })
+            }
+        }
+
+        let cleared = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cleared_obs = cleared.clone();
+        let platform_for_obs = platform.clone();
+
+        let engine = SwoopEngine::new(
+            platform,
+            Arc::new(SingleGuideModel {
+                profile: test_profile("teach-cancel"),
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_teach_observer(Arc::new(move |ev| match ev {
+            TeachEvent::ShowGuide { .. } => {
+                let p = platform_for_obs.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    p.trigger_cancel();
+                });
+            }
+            TeachEvent::ClearGuide => cleared_obs.store(true, Ordering::SeqCst),
+            TeachEvent::Settling => {}
+        }));
+
+        let report = engine
+            .run_task(
+                "教我保存文件",
+                RunOptions {
+                    dry_run: false,
+                    teach_mode: true,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.final_state, AgentState::Paused);
+        assert!(cleared.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn missed_click_attaches_red_cross_and_2x_zoom_crop_on_next_turn() {
+        let frame = ScreenFrame {
+            display: DisplayInfo {
+                id: "m".into(),
+                name: "M".into(),
+                bounds: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: 640,
+                    height: 360,
+                },
+                scale_factor: 1.0,
+                is_primary: true,
+            },
+            width: 640,
+            height: 360,
+            bytes: vec![120u8; 640 * 360 * 4],
+            format: FrameFormat::RawBgra,
+        };
+        let platform = Arc::new(MockPlatform::default());
+        platform.set_frame(frame);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_in_model = calls.clone();
+        let saw_zoom_and_cross = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let saw_clone = saw_zoom_and_cross.clone();
+
+        struct MissThenCorrectModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+            saw: Arc<std::sync::atomic::AtomicBool>,
+        }
+        #[async_trait]
+        impl OperatorModel for MissThenCorrectModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(PlanResponse {
+                        thought: "try click".into(),
+                        actions: vec![AgentAction::Click {
+                            point: NormalizedPoint { x: 0.5, y: 0.5 },
+                            button: MouseButton::Left,
+                            double: false,
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                } else {
+                    if req.miss_cross_hint.is_some() && req.zoom_crop.is_some() {
+                        self.saw.store(true, Ordering::SeqCst);
+                    }
+                    Ok(PlanResponse {
+                        thought: "adjusted using red cross and zoom".into(),
+                        actions: vec![AgentAction::Finish {
+                            summary: "Verified with self-correction".into(),
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            platform,
+            Arc::new(MissThenCorrectModel {
+                profile: test_profile("miss-zoom"),
+                calls: calls_in_model,
+                saw: saw_clone,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        );
+        let report = engine
+            .run_task(
+                "Click tiny icon",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert!(
+            report
+                .audit_events
+                .iter()
+                .any(|event| event.category == AuditCategory::ActionEffectUnknown)
+        );
+        assert!(
+            saw_zoom_and_cross.load(Ordering::SeqCst),
+            "turn 2 after an ineffective click must receive both red crosshair hint and 2x PrecisionCrop"
+        );
+    }
+
+    #[tokio::test]
+    async fn take_note_and_remember_persist_safe_preferences_and_block_secrets() {
+        let saved_prefs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let saved_clone = saved_prefs.clone();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = calls.clone();
+
+        struct MemoryModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl OperatorModel for MemoryModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(PlanResponse {
+                        thought: "record note and prefs".into(),
+                        actions: vec![
+                            AgentAction::TakeNote {
+                                note: "Found report at Desktop/q4.csv".into(),
+                            },
+                            AgentAction::Remember {
+                                preference: "以后优先用 Chrome 浏览器".into(),
+                            },
+                            AgentAction::Remember {
+                                preference: "sk-secret-key-should-never-be-saved".into(),
+                            },
+                        ],
+                        estimated_cost_usd: 0.0,
+                    })
+                } else {
+                    assert!(req.working_notes.iter().any(|n| n.contains("q4.csv")));
+                    assert!(req.user_preferences.iter().any(|p| p.contains("Chrome")));
+                    assert!(!req.user_preferences.iter().any(|p| p.contains("sk-secret")));
+                    Ok(PlanResponse {
+                        thought: "done".into(),
+                        actions: vec![AgentAction::Finish {
+                            summary: "Memory verified".into(),
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            Arc::new(MockPlatform::default()),
+            Arc::new(MemoryModel {
+                profile: test_profile("mem"),
+                calls: calls_clone,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_preference_observer(Arc::new(move |pref| {
+            saved_clone.lock().unwrap().push(pref.to_string());
+        }));
+
+        let report = engine
+            .run_task("记住用 Chrome", RunOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(report.final_state, AgentState::Idle);
+        let saved = saved_prefs.lock().unwrap();
+        assert_eq!(saved.as_slice(), &["以后优先用 Chrome 浏览器".to_string()]);
+    }
+
+    #[test]
+    fn serialize_turn_call_emits_schema_compliant_pixel_and_norm_coords() {
+        let click = AgentAction::Click {
+            point: NormalizedPoint { x: 0.5, y: 0.5 },
+            button: MouseButton::Left,
+            double: false,
+        };
+        let (name, args_str) = serialize_turn_call(
+            std::slice::from_ref(&click),
+            1920,
+            1080,
+            CoordinateSpace::Pixel,
+        );
+        assert_eq!(name.as_deref(), Some("click"));
+        let args: serde_json::Value = serde_json::from_str(&args_str.unwrap()).unwrap();
+        assert_eq!(args["x"].as_u64(), Some(960));
+        assert_eq!(args["y"].as_u64(), Some(540));
+
+        let batch = vec![
+            click,
+            AgentAction::TypeText {
+                text: "hello".into(),
+            },
+            AgentAction::PressHotkey {
+                keys: vec!["enter".into()],
+            },
+        ];
+        let (b_name, b_args_str) =
+            serialize_turn_call(&batch, 1920, 1080, CoordinateSpace::Normalized1000);
+        assert_eq!(b_name.as_deref(), Some("act"));
+        let b_args: serde_json::Value = serde_json::from_str(&b_args_str.unwrap()).unwrap();
+        let steps = b_args["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0]["action"].as_str(), Some("click"));
+        assert_eq!(steps[0]["x"].as_u64(), Some(500));
+        assert_eq!(steps[0]["y"].as_u64(), Some(500));
+        assert!(steps[0].get("type").is_none());
+        assert!(steps[0].get("point").is_none());
+
+        // Serialized batch must round-trip cleanly through the model parser!
+        let reparsed = swoop_models::schema::parse_tool_call_with_space(
+            "act",
+            &b_args,
+            1920,
+            1080,
+            CoordinateSpace::Normalized1000,
+        )
+        .unwrap();
+        assert_eq!(reparsed.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn click_causing_remote_screen_change_is_not_flagged_as_missed_click() {
+        let mut before = ScreenFrame {
+            display: DisplayInfo {
+                id: "m".into(),
+                name: "M".into(),
+                bounds: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: 640,
+                    height: 360,
+                },
+                scale_factor: 1.0,
+                is_primary: true,
+            },
+            width: 640,
+            height: 360,
+            bytes: vec![120u8; 640 * 360 * 4],
+            format: FrameFormat::RawBgra,
+        };
+        let mut after = before.clone();
+        // Mutate a remote region (top-left 120x120) while leaving bottom-right click spot untouched.
+        for y in 0..120usize {
+            for x in 0..120usize {
+                let off = (y * 640 + x) * 4;
+                after.bytes[off..off + 4].copy_from_slice(&[240, 240, 240, 255]);
+            }
+        }
+        before.bytes[0] = 120;
+
+        struct RemoteChangePlatform {
+            inner: MockPlatform,
+            after: ScreenFrame,
+        }
+        #[async_trait]
+        impl PlatformBackend for RemoteChangePlatform {
+            fn list_displays(&self) -> Result<Vec<DisplayInfo>> {
+                self.inner.list_displays()
+            }
+            async fn capture_primary(&self) -> Result<ScreenFrame> {
+                self.inner.capture_primary().await
+            }
+            fn foreground_window(&self) -> Result<swoop_platform::ForegroundWindow> {
+                self.inner.foreground_window()
+            }
+            async fn execute_action(&self, action: &AgentAction, dry_run: bool) -> Result<()> {
+                self.inner.set_frame(self.after.clone());
+                self.inner.execute_action(action, dry_run).await
+            }
+            async fn execute_checked(
+                &self,
+                action: &AgentAction,
+                target: &InputTarget,
+                current: &(dyn Fn() -> bool + Send + Sync),
+            ) -> Result<()> {
+                self.inner.set_frame(self.after.clone());
+                self.inner.execute_checked(action, target, current).await
+            }
+        }
+
+        let platform = Arc::new(RemoteChangePlatform {
+            inner: MockPlatform::default(),
+            after,
+        });
+        platform.inner.set_frame(before);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = calls.clone();
+        struct CheckNoFalseMissModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl OperatorModel for CheckNoFalseMissModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(PlanResponse {
+                        thought: "click send button at bottom-right".into(),
+                        actions: vec![AgentAction::Click {
+                            point: NormalizedPoint { x: 0.9, y: 0.9 },
+                            button: MouseButton::Left,
+                            double: false,
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                } else {
+                    assert!(
+                        req.miss_cross_hint.is_none(),
+                        "remote screen update must not trigger false red crosshair"
+                    );
+                    assert!(
+                        req.zoom_crop.is_none(),
+                        "remote screen update must not trigger false miss zoom crop"
+                    );
+                    let outcome = &req.history.last().unwrap().outcome;
+                    assert!(outcome.contains("full screen changed"));
+                    assert!(!outcome.contains("ineffective"));
+                    Ok(PlanResponse {
+                        thought: "message appeared".into(),
+                        actions: vec![AgentAction::Finish {
+                            summary: "Verified remote change".into(),
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            platform,
+            Arc::new(CheckNoFalseMissModel {
+                profile: test_profile("remote-change"),
+                calls: calls_clone,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        );
+        let report = engine
+            .run_task(
+                "Click send button",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert!(
+            report
+                .audit_events
+                .iter()
+                .any(|event| event.category == AuditCategory::UiEffectObserved)
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_fast_path_tool_is_reported_as_unknown_before_planning_again() {
+        struct DispatchThenFailTool;
+        #[async_trait]
+        impl ToolProvider for DispatchThenFailTool {
+            async fn list_tools(&self) -> Result<Vec<ToolDescriptor>> {
+                Ok(vec![ToolDescriptor {
+                    server: "browser".into(),
+                    name: "open_url".into(),
+                    description: "Open a URL".into(),
+                    input_schema: serde_json::json!({ "type": "object" }),
+                }])
+            }
+            async fn call_tool(&self, _name: &str, _args: serde_json::Value) -> Result<ToolOutput> {
+                anyhow::bail!("connection closed after dispatch")
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        registry.register("browser", Arc::new(DispatchThenFailTool));
+
+        struct ReviewUnknownToolModel {
+            profile: ModelProfile,
+        }
+        #[async_trait]
+        impl OperatorModel for ReviewUnknownToolModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, request: &PlanRequest) -> Result<PlanResponse> {
+                let previous = request.history.last().expect("failed fast-path result");
+                assert!(previous.outcome.contains("external effect is unknown"));
+                assert!(
+                    previous
+                        .outcome
+                        .contains("Inspect current state before any retry")
+                );
+                Ok(PlanResponse {
+                    thought: "The URL action may have completed, so report its uncertain status."
+                        .into(),
+                    actions: vec![AgentAction::Finish {
+                        summary: "已收到打开请求，当前状态需要确认".into(),
+                    }],
+                    estimated_cost_usd: 0.0,
+                })
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            Arc::new(MockPlatform::default()),
+            Arc::new(ReviewUnknownToolModel {
+                profile: test_profile("unknown-fast-path"),
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_tool_registry(Arc::new(registry));
+
+        let report = engine
+            .run_task(
+                "打开 https://example.com",
+                RunOptions {
+                    dry_run: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert_eq!(report.steps_taken, 1);
+        assert!(
+            report
+                .audit_events
+                .iter()
+                .any(|event| event.category == AuditCategory::ActionEffectUnknown)
+        );
+    }
+
+    #[tokio::test]
+    async fn recovers_from_tool_failure_and_recoverable_plan_error_without_crashing() {
+        struct FailingTool;
+        #[async_trait]
+        impl ToolProvider for FailingTool {
+            async fn list_tools(&self) -> Result<Vec<ToolDescriptor>> {
+                Ok(vec![ToolDescriptor {
+                    server: "files".into(),
+                    name: "read".into(),
+                    description: "Read file".into(),
+                    input_schema: serde_json::json!({ "type": "object" }),
+                }])
+            }
+            async fn call_tool(&self, _name: &str, _args: serde_json::Value) -> Result<ToolOutput> {
+                anyhow::bail!("file not found: missing.txt")
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        registry.register("files", Arc::new(FailingTool));
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = calls.clone();
+        struct RecoveringModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl OperatorModel for RecoveringModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
+                match self.calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => anyhow::bail!(
+                        "coordinates (9999, 9999) outside the current 1280x720 screenshot"
+                    ),
+                    1 => {
+                        assert!(
+                            req.history
+                                .last()
+                                .is_some_and(|t| t.outcome.contains("outside the current"))
+                        );
+                        Ok(PlanResponse {
+                            thought: "try reading file".into(),
+                            actions: vec![AgentAction::InvokeTool {
+                                server: "files".into(),
+                                tool_name: "read".into(),
+                                arguments: serde_json::json!({ "path": "missing.txt" }),
+                            }],
+                            estimated_cost_usd: 0.0,
+                        })
+                    }
+                    _ => {
+                        assert!(
+                            req.history
+                                .last()
+                                .is_some_and(|t| t.outcome.contains("missing.txt"))
+                        );
+                        assert!(!req.instruction.contains("missing.txt"));
+                        Ok(PlanResponse {
+                            thought: "recovered cleanly".into(),
+                            actions: vec![AgentAction::Finish {
+                                summary: "Recovered from both errors".into(),
+                            }],
+                            estimated_cost_usd: 0.0,
+                        })
+                    }
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            Arc::new(MockPlatform::default()),
+            Arc::new(RecoveringModel {
+                profile: test_profile("recover"),
+                calls: calls_clone,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_tool_registry(Arc::new(registry));
+
+        let report = engine
+            .run_task(
+                "Read report",
+                RunOptions {
+                    dry_run: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert_eq!(report.summary, "Recovered from both errors");
+    }
+
+    #[tokio::test]
+    async fn executes_streamed_action_before_model_finishes_and_toggles_active_capture() {
+        let step0_executed = Arc::new(tokio::sync::Notify::new());
+        let capture_events = Arc::new(std::sync::Mutex::new(Vec::<bool>::new()));
+
+        struct StreamCheckPlatform {
+            inner: MockPlatform,
+            step0_executed: Arc<tokio::sync::Notify>,
+            capture_events: Arc<std::sync::Mutex<Vec<bool>>>,
+        }
+        #[async_trait]
+        impl PlatformBackend for StreamCheckPlatform {
+            fn list_displays(&self) -> Result<Vec<DisplayInfo>> {
+                self.inner.list_displays()
+            }
+            async fn capture_primary(&self) -> Result<ScreenFrame> {
+                self.inner.capture_primary().await
+            }
+            fn foreground_window(&self) -> Result<swoop_platform::ForegroundWindow> {
+                self.inner.foreground_window()
+            }
+            fn set_active_capture(&self, active: bool) {
+                self.capture_events.lock().unwrap().push(active);
+            }
+            async fn execute_action(&self, action: &AgentAction, dry_run: bool) -> Result<()> {
+                self.inner.execute_action(action, dry_run).await?;
+                self.step0_executed.notify_one();
+                Ok(())
+            }
+            async fn execute_checked(
+                &self,
+                action: &AgentAction,
+                target: &InputTarget,
+                current: &(dyn Fn() -> bool + Send + Sync),
+            ) -> Result<()> {
+                self.inner.execute_checked(action, target, current).await?;
+                self.step0_executed.notify_one();
+                Ok(())
+            }
+        }
+
+        struct TrueStreamingModel {
+            profile: ModelProfile,
+            calls: AtomicUsize,
+            step0_executed: Arc<tokio::sync::Notify>,
+        }
+        #[async_trait]
+        impl OperatorModel for TrueStreamingModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, _req: &PlanRequest) -> Result<PlanResponse> {
+                unreachable!("SwoopEngine should use plan_stream")
+            }
+            async fn plan_stream(
+                &self,
+                _req: &PlanRequest,
+                tx: tokio::sync::mpsc::UnboundedSender<PlanStreamEvent>,
+            ) -> Result<()> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let _ = tx.send(PlanStreamEvent::Action(AgentAction::Click {
+                        point: NormalizedPoint { x: 0.5, y: 0.5 },
+                        button: MouseButton::Left,
+                        double: false,
+                    }));
+                    // Wait until SwoopEngine ACTUALLY EXECUTES step 0 before emitting step 1!
+                    tokio::time::timeout(Duration::from_secs(2), self.step0_executed.notified())
+                        .await
+                        .expect("SwoopEngine must execute streamed step 0 before stream ends");
+                    let _ = tx.send(PlanStreamEvent::Action(AgentAction::TypeText {
+                        text: "streamed".into(),
+                    }));
+                    let _ = tx.send(PlanStreamEvent::Completed {
+                        thought: "streamed 2 steps".into(),
+                        estimated_cost_usd: 0.0,
+                    });
+                } else {
+                    let _ = tx.send(PlanStreamEvent::Action(AgentAction::Finish {
+                        summary: "Streamed execution verified".into(),
+                    }));
+                    let _ = tx.send(PlanStreamEvent::Completed {
+                        thought: "done".into(),
+                        estimated_cost_usd: 0.0,
+                    });
+                }
+                Ok(())
+            }
+        }
+
+        let platform = Arc::new(StreamCheckPlatform {
+            inner: MockPlatform::default(),
+            step0_executed: step0_executed.clone(),
+            capture_events: capture_events.clone(),
+        });
+        let engine = SwoopEngine::new(
+            platform.clone(),
+            Arc::new(TrueStreamingModel {
+                profile: test_profile("true-stream"),
+                calls: AtomicUsize::new(0),
+                step0_executed,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        );
+
+        let report = engine
+            .run_task(
+                "Click and type streamed",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert_eq!(report.steps_taken, 2);
+        assert_eq!(platform.inner.recorded_actions().len(), 2);
+        assert_eq!(*capture_events.lock().unwrap(), vec![true, false]);
     }
 }
