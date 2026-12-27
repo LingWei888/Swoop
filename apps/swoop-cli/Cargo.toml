@@ -25,5 +25,8 @@ swoop-vision.workspace = true
 swoop-voice.workspace = true
 tokio.workspace = true
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
+
 [lints]
 workspace = true

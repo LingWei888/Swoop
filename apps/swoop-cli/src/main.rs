@@ -9,15 +9,19 @@ use std::time::Instant;
 use swoop_core::{RunOptions, SwoopEngine};
 use swoop_models::{
     MockOperatorModel, ModelProfile, OperatorModel, PlanRequest, PlanResponse, ProviderKind,
-    SpeedTier, build_operator_model, probe_provider,
+    SpeedTier, build_operator_model_arc, chatgpt_oauth_status, login_chatgpt_oauth, probe_provider,
 };
-use swoop_platform::{MockPlatform, PlatformBackend, default_platform};
+use swoop_platform::{MockPlatform, PlatformBackend, default_platform, register_platform_tools};
 use swoop_policy::{PolicyConfig, PolicyEngine};
 use swoop_storage::{
-    SessionRecord, SqliteStore, SwoopConfig, default_data_dir, default_secret_vault, resolve_secret,
+    ProviderEntry, SessionRecord, SqliteStore, SwoopConfig, default_data_dir, default_secret_vault,
+    resolve_secret,
 };
 use swoop_telemetry::{JsonlAuditWriter, init_tracing, read_recent_audit_events};
-use swoop_tools::{AgentAction, load_skills, match_skill};
+use swoop_tools::{
+    AgentAction, BrowserHelperProvider, ToolRegistry, load_skills, match_skill,
+    register_core_builtin_tools,
+};
 use swoop_vision::PrivacyMaskConfig;
 use swoop_voice::{list_microphones, measure_default_mic_rms};
 
@@ -52,6 +56,7 @@ async fn main() -> Result<()> {
             .await
         }
         Some("key") => run_key_command(&args[1..]),
+        Some("login") => run_login_command(args.get(1).map(String::as_str)).await,
         Some("mic") => run_mic_command(),
         Some("probe") => run_probe_command(&args[1..]).await,
         Some("eval") => {
@@ -82,7 +87,7 @@ async fn main() -> Result<()> {
         }
         _ => {
             println!(
-                "Swoop CLI v{}\n\nUsage:\n  swoop check [--mock]\n  swoop run [--dry-run | --execute | --teach] [--mock] [--provider <name>] <instruction>\n  swoop key <set <NAME> <VALUE> | status <NAME> | delete <NAME>>\n  swoop mic\n  swoop probe <base_url> <model_id> <api_key_or_vault_name>\n  swoop eval [scenarios.json]\n  swoop skills\n  swoop audit [limit]\n  swoop history [limit]\n  swoop version",
+                "Swoop CLI v{}\n\nUsage:\n  swoop check [--mock]\n  swoop run [--dry-run | --execute | --teach] [--mock] [--provider <name>] <instruction>\n  swoop login [provider_name]\n  swoop key <set <NAME> <VALUE> | status <NAME> | delete <NAME>>\n  swoop mic\n  swoop probe <base_url> <model_id> <api_key_or_vault_name>\n  swoop eval [scenarios.json]\n  swoop skills\n  swoop audit [limit]\n  swoop history [limit]\n  swoop version",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(())
@@ -181,7 +186,11 @@ fn run_check(use_mock: bool) -> Result<()> {
     println!("  Loaded skills     : {}", skills.len());
     println!("  Active provider   : {}", config.active_provider);
     for p in &config.providers {
-        let has_key = resolve_secret(vault.as_ref(), &p.key_name).is_some();
+        let has_key = if p.protocol.eq_ignore_ascii_case("chatgpt_oauth") {
+            chatgpt_oauth_status(vault.as_ref(), &p.key_name).logged_in
+        } else {
+            resolve_secret(vault.as_ref(), &p.key_name).is_some()
+        };
         println!(
             "    - {:<10} protocol={:<16} model={:<26} key={}",
             p.name,
@@ -220,7 +229,7 @@ async fn run_task(
     let model: Arc<dyn OperatorModel> = if use_mock {
         Arc::new(MockOperatorModel::default())
     } else if let Some(entry) = config.find_provider(provider_name) {
-        match build_operator_model(entry, vault.as_ref(), config.jpeg_quality) {
+        match build_operator_model_arc(entry, vault.clone(), config.jpeg_quality) {
             Ok(real) => real,
             Err(err) if dry_run || teach_mode => {
                 eprintln!("Note: {err}\nFalling back to MockOperatorModel for preview.");
@@ -237,7 +246,8 @@ async fn run_task(
 
     // Augment instruction automatically when a local or built-in Skill matches.
     let skills = load_skills(data_dir.join("skills")).unwrap_or_default();
-    let effective_instruction = if let Some(skill) = match_skill(&skills, instruction) {
+    let matched_skill = match_skill(&skills, instruction);
+    let effective_instruction = if let Some(skill) = matched_skill {
         println!("Skill    : {} ({})", skill.name, skill.id);
         format!("{instruction}\n\n{}", skill.to_prompt_block())
     } else {
@@ -246,11 +256,19 @@ async fn run_task(
 
     let _ = store.push_command_history(instruction);
 
+    let mut tool_registry = ToolRegistry::new();
+    tool_registry.register("browser", Arc::new(BrowserHelperProvider));
+    if config.enable_local_tools || matched_skill.is_some() {
+        register_core_builtin_tools(&mut tool_registry);
+        register_platform_tools(&mut tool_registry, platform.clone());
+    }
+
     let engine = SwoopEngine::new(
         platform,
         model.clone(),
         PolicyEngine::new(PolicyConfig::default()),
     )
+    .with_tool_registry(Arc::new(tool_registry))
     .with_audit_writer(audit_writer);
 
     let report = engine
@@ -260,7 +278,7 @@ async fn run_task(
                 dry_run,
                 teach_mode,
                 verify_before_click: true,
-                enable_uia_snap: true,
+                enable_uia_snap: config.enable_uia_snap,
                 auto_resume_idle_ms: None,
             },
         )
@@ -297,6 +315,98 @@ async fn run_task(
     println!("Summary  : {}", report.summary);
     println!("Steps    : {}", report.steps_taken);
     println!("Est Cost : ${:.5}", report.total_cost_usd);
+    Ok(())
+}
+
+fn open_browser_cli(url: &str) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{PCWSTR, w};
+
+        #[allow(unsafe_code)]
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+            let code = ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+            .0 as isize;
+            if code <= 32 {
+                anyhow::bail!("ShellExecuteW failed with code {code}");
+            }
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(url).spawn()?;
+        Ok(())
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(url).spawn()?;
+        Ok(())
+    }
+}
+
+async fn run_login_command(provider_name: Option<&str>) -> Result<()> {
+    let data_dir = default_data_dir();
+    let cfg_path = data_dir.join("config.toml");
+    let mut config = SwoopConfig::load_or_default(&cfg_path)?;
+    let vault = default_secret_vault(&data_dir);
+
+    let clean_name = provider_name.unwrap_or("chatgpt").trim().to_string();
+    let key_name = if let Some(existing) = config
+        .providers
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&clean_name))
+    {
+        existing.key_name.clone()
+    } else {
+        let kn = format!(
+            "SWOOP_CHATGPT_OAUTH_{}",
+            clean_name.to_uppercase().replace('-', "_")
+        );
+        config.providers.push(ProviderEntry {
+            name: clean_name.clone(),
+            protocol: "chatgpt_oauth".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            model_id: "gpt-4.1".to_string(),
+            key_name: kn.clone(),
+            coordinate_space: None,
+        });
+        config.active_provider = clean_name.clone();
+        config.save(&cfg_path)?;
+        kn
+    };
+
+    println!("Opening browser for Sign in with ChatGPT (provider '{clean_name}')...");
+    let creds = login_chatgpt_oauth(
+        vault,
+        &key_name,
+        |url| {
+            println!("If the browser does not open automatically, visit:\n  {url}\n");
+            let _ = open_browser_cli(url);
+            Ok(())
+        },
+        std::time::Duration::from_secs(180),
+    )
+    .await?;
+
+    println!(
+        "Authorized ChatGPT OAuth for '{}' (email: {}, plan: {}).",
+        clean_name,
+        creds.email.as_deref().unwrap_or("unknown"),
+        creds.plan_type.as_deref().unwrap_or("standard")
+    );
     Ok(())
 }
 
@@ -375,6 +485,7 @@ async fn run_probe_command(args: &[String]) -> Result<()> {
     println!("Probing {} with model '{}'...", args[0], args[1]);
     let report = probe_provider(&args[0], &key, &args[1]).await?;
     println!("  Detected protocol : {}", report.detected_protocol);
+    println!("  Coordinate space  : {}", report.detected_coordinate_space);
     println!("  Vision support    : {}", report.supports_vision);
     println!("  Tool calling      : {}", report.supports_tools);
     println!("  Latency           : {} ms", report.latency_ms);

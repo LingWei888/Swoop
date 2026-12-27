@@ -53,9 +53,13 @@ foreach ($bin in $RequiredBins) {
     }
 }
 
-if (Test-Path $StageDir) { Remove-Item -Recurse -Force $StageDir }
+if (Test-Path $StageDir) {
+    Get-ChildItem -Force $StageDir | Remove-Item -Recurse -Force
+}
 if (Test-Path $ZipPath) { Remove-Item -Force $ZipPath }
-New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+if (-not (Test-Path $StageDir)) {
+    New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
+}
 New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "evals") | Out-Null
 
 foreach ($bin in $RequiredBins) {
