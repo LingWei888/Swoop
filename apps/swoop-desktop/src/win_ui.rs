@@ -9,27 +9,36 @@
 use crate::command_box;
 use crate::control_center;
 use crate::i18n::{Lang, native_strings, resolve_language};
+use crate::live_collaboration::{LiveCollaboration, MicrophoneLease};
 use crate::overlay::OverlayHandle;
 use crate::theme::{
     ResolvedTheme, butterfly_rgba_256, load_butterfly_icons, resolve_theme, scale_dip,
 };
 use anyhow::{Context, Result};
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use swoop_core::{AgentState, RunOptions, SwoopEngine};
-use swoop_models::{MockOperatorModel, OperatorModel, build_operator_model};
-use swoop_platform::{PlatformBackend, default_platform};
+use swoop_core::{AgentState, RunOptions, SwoopEngine, TeachEvent};
+use swoop_models::{
+    AimHook, FailoverOperatorModel, MockOperatorModel, OperatorModel, build_operator_model_arc,
+    chatgpt_oauth_status,
+};
+use swoop_platform::{PlatformBackend, default_platform, register_platform_tools};
 use swoop_policy::{PolicyConfig, PolicyEngine};
 use swoop_storage::{
-    SessionRecord, SqliteStore, StoredPolicyConfig, SwoopConfig, default_data_dir,
+    SessionRecord, SqliteStore, StoredPolicyConfig, SwoopConfig, VoiceConfig, default_data_dir,
     default_secret_vault, resolve_secret,
 };
-use swoop_tools::{AgentAction, load_skills, match_skill};
+use swoop_tools::{
+    AgentAction, BrowserHelperProvider, ToolRegistry, load_skills, match_skill,
+    register_core_builtin_tools,
+};
+use swoop_vision::PrivacyMaskConfig;
 use swoop_voice::{
+    LocalVad, RealtimeVoiceEvent, RealtimeVoiceProtocol, RealtimeVoiceSession, SpeechSegment,
     SteeringController, SystemSpeechRecognizer, UniversalTranscriber, VoiceProtocol,
-    record_pcm16_while,
+    record_pcm16_while_streaming, record_pcm16_while_with_segments,
 };
 use tracing::{error, info, warn};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -41,7 +50,7 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
-    VK_F8,
+    VK_F8, VK_F9, VK_F10, VK_F11, VK_F12,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
@@ -64,6 +73,18 @@ use windows::core::{PCWSTR, w};
 
 /// Logical DIP canvas for the transparent floating butterfly (generously sized & DPI-scaled).
 const BALL_CANVAS_DIP: i32 = 96;
+static VOICE_HOTKEY_VK: AtomicI32 = AtomicI32::new(VK_F8.0 as i32);
+
+pub fn set_voice_hotkey(name: &str) {
+    let vk = match name {
+        "F9" => VK_F9.0,
+        "F10" => VK_F10.0,
+        "F11" => VK_F11.0,
+        "F12" => VK_F12.0,
+        _ => VK_F8.0,
+    };
+    VOICE_HOTKEY_VK.store(vk as i32, Ordering::Relaxed);
+}
 
 /// Physical pixel size of the floating butterfly canvas on the current display DPI.
 pub fn ball_canvas_px() -> i32 {
@@ -84,12 +105,13 @@ pub const WM_WAKE_INSTANCE: u32 = WM_APP + 50;
 const TIMER_FLIGHT_ID: usize = 91;
 
 const CMD_OPEN_INPUT: usize = 1001;
-const CMD_TOGGLE_DRY_RUN: usize = 1002;
+const CMD_TOGGLE_TEACH_MODE: usize = 1002;
 const CMD_STOP_TASK: usize = 1003;
 const CMD_QUIT: usize = 1004;
 const CMD_OPEN_CONTROL_CENTER: usize = 1005;
 
 const PREF_BALL_POS: &str = "floating_ball_pos";
+const PREF_USER_MEMORY: &str = "user_memory_prefs";
 
 /// Synchronized flight request + landing handshake between background agent and Win32 UI thread.
 struct FlightMailbox {
@@ -98,8 +120,135 @@ struct FlightMailbox {
     pending: Option<(i32, i32, u64)>,
 }
 
+type CachedModelEntry = Option<(String, Arc<dyn OperatorModel>)>;
+
 static FLIGHT_SYNC: OnceLock<(Mutex<FlightMailbox>, Condvar)> = OnceLock::new();
-static VOICE_INBOX: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static VOICE_INBOX: OnceLock<Mutex<std::collections::VecDeque<String>>> = OnceLock::new();
+static MODEL_CACHE: OnceLock<Mutex<CachedModelEntry>> = OnceLock::new();
+static PALETTE_VOICE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn invalidate_model_cache() {
+    if let Some(cache) = MODEL_CACHE.get()
+        && let Ok(mut guard) = cache.lock()
+    {
+        *guard = None;
+    }
+}
+
+fn load_user_preferences(store: &SqliteStore) -> Vec<String> {
+    store
+        .get_preference(PREF_USER_MEMORY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_user_preference(store: &SqliteStore, pref: &str) {
+    let mut prefs = load_user_preferences(store);
+    if !prefs.iter().any(|p| p == pref) {
+        prefs.push(pref.to_string());
+        if prefs.len() > 16 {
+            prefs.remove(0);
+        }
+        if let Ok(raw) = serde_json::to_string(&prefs) {
+            let _ = store.set_preference(PREF_USER_MEMORY, &raw);
+        }
+    }
+}
+
+/// Build or reuse a warm cached model (automatically wrapping multiple configured ready
+/// providers in [`FailoverOperatorModel`] with circuit-breaker failover).
+fn get_or_build_cached_model(
+    config: &SwoopConfig,
+    vault: Arc<dyn swoop_storage::SecretVault>,
+) -> Arc<dyn OperatorModel> {
+    let Some(primary_entry) = config.find_provider(None) else {
+        warn!("No active provider found; running task with MockOperatorModel");
+        return Arc::new(MockOperatorModel::default());
+    };
+    let mut fp = format!("active={}|q={}", primary_entry.name, config.jpeg_quality);
+    for p in &config.providers {
+        fp.push_str(&format!(
+            ";{}|{}|{}|{}|{}|{}",
+            p.name,
+            p.protocol,
+            p.base_url,
+            p.model_id,
+            p.key_name,
+            p.coordinate_space.as_deref().unwrap_or("pixel")
+        ));
+    }
+    let cache = MODEL_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock()
+        && let Some((ref key, ref model)) = *guard
+        && key == &fp
+    {
+        return model.clone();
+    }
+
+    let mut chain: Vec<Arc<dyn OperatorModel>> = Vec::new();
+    if let Ok(primary) = build_operator_model_arc(primary_entry, vault.clone(), config.jpeg_quality)
+    {
+        chain.push(primary);
+    }
+    for entry in &config.providers {
+        if entry.name.eq_ignore_ascii_case(&primary_entry.name) {
+            continue;
+        }
+        if let Ok(backup) = build_operator_model_arc(entry, vault.clone(), config.jpeg_quality) {
+            chain.push(backup);
+        }
+    }
+
+    let built: Arc<dyn OperatorModel> = match chain.len() {
+        0 => {
+            warn!("No configured API key found; running task with MockOperatorModel");
+            return Arc::new(MockOperatorModel::default());
+        }
+        1 => chain.into_iter().next().unwrap(),
+        _ => match FailoverOperatorModel::new(chain) {
+            Ok(router) => Arc::new(router.with_circuit_breaker(2, Duration::from_secs(60))),
+            Err(_) => Arc::new(MockOperatorModel::default()),
+        },
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((fp, built.clone()));
+    }
+    built
+}
+
+/// Asynchronously pre-warm the active model's TLS/HTTP2 connection pool so the first user
+/// command avoids cold handshake latency.
+fn spawn_model_warmup(runtime: &tokio::runtime::Handle) {
+    runtime.spawn(async move {
+        let data_dir = default_data_dir();
+        let cfg = SwoopConfig::load_or_default(data_dir.join("config.toml")).unwrap_or_default();
+        let vault = default_secret_vault(&data_dir);
+        let model = get_or_build_cached_model(&cfg, vault);
+        model.warm().await;
+    });
+}
+
+/// Fire-and-forget mid-stream pre-flight aim: launches the butterfly toward `(tx, ty)`
+/// immediately when the first coordinate streams in, without blocking the SSE reader.
+fn dispatch_butterfly_aim(ball_hwnd_raw: isize, tx: i32, ty: i32) {
+    let (lock, _) = flight_sync();
+    if let Ok(mut guard) = lock.lock() {
+        guard.next_ticket += 1;
+        let t = guard.next_ticket;
+        guard.pending = Some((tx, ty, t));
+    }
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(ball_hwnd_raw as *mut core::ffi::c_void)),
+            WM_FLY_TO_TARGET,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
 
 fn flight_sync() -> &'static (Mutex<FlightMailbox>, Condvar) {
     FLIGHT_SYNC.get_or_init(|| {
@@ -114,8 +263,8 @@ fn flight_sync() -> &'static (Mutex<FlightMailbox>, Condvar) {
     })
 }
 
-/// Command the butterfly to fly to physical pixel `(tx, ty)` and block until it visibly lands
-/// (with a 340ms safety timeout so execution never stalls even if the UI thread is busy).
+/// Command the butterfly to fly to physical pixel `(tx, ty)` and overlap its flight with
+/// pre-click preparation (bounded to 110ms so execution stays snappy while landing visibly).
 fn fly_butterfly_and_wait_landing(ball_hwnd_raw: isize, tx: i32, ty: i32) {
     let (lock, cvar) = flight_sync();
     let ticket = {
@@ -138,7 +287,7 @@ fn fly_butterfly_and_wait_landing(ball_hwnd_raw: isize, tx: i32, ty: i32) {
     }
 
     if let Ok(mut guard) = lock.lock() {
-        let deadline = Instant::now() + Duration::from_millis(340);
+        let deadline = Instant::now() + Duration::from_millis(110);
         while guard.landed_ticket < ticket {
             let now = Instant::now();
             if now >= deadline {
@@ -190,7 +339,7 @@ struct DesktopUiState {
     runtime: tokio::runtime::Handle,
     agent_state: Arc<AtomicU8>,
     task_running: Arc<AtomicBool>,
-    dry_run: Arc<AtomicBool>,
+    teach_mode: Arc<AtomicBool>,
     lang: Lang,
     theme: ResolvedTheme,
     // Pre-rendered sprite cache for near-zero-CPU idle & hover blits
@@ -322,19 +471,19 @@ pub fn reset_ball_position() {
     }
 }
 
-/// Toggle Dry-Run mode from the Command Palette or menu and persist to `config.toml`.
-pub fn toggle_dry_run_from_ui() {
+/// Toggle Teach / Guide mode from the Command Palette or menu and persist to `config.toml`.
+pub fn toggle_teach_mode_from_ui() {
     let next = UI_STATE.with(|c| {
         c.borrow().as_ref().map(|s| {
-            let v = !s.dry_run.load(Ordering::Relaxed);
-            s.dry_run.store(v, Ordering::Relaxed);
+            let v = !s.teach_mode.load(Ordering::Relaxed);
+            s.teach_mode.store(v, Ordering::Relaxed);
             v
         })
     });
     if let Some(v) = next {
         let cfg_path = default_data_dir().join("config.toml");
         if let Ok(mut cfg) = SwoopConfig::load_or_default(&cfg_path) {
-            cfg.default_dry_run = v;
+            cfg.default_teach_mode = v;
             let _ = cfg.save(&cfg_path);
         }
         sync_all_surfaces();
@@ -357,7 +506,7 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         runtime: tokio::runtime::Handle,
         agent_state: Arc<AtomicU8>,
         task_running: Arc<AtomicBool>,
-        dry_run: bool,
+        teach_mode: bool,
         ball_hwnd: HWND,
     }
 
@@ -396,7 +545,7 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
             runtime: state.runtime.clone(),
             agent_state: state.agent_state.clone(),
             task_running: state.task_running.clone(),
-            dry_run: state.dry_run.load(Ordering::Relaxed),
+            teach_mode: state.teach_mode.load(Ordering::Relaxed),
             ball_hwnd: state.ball_hwnd,
         })
     });
@@ -410,7 +559,7 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         runtime,
         agent_state,
         task_running,
-        dry_run,
+        teach_mode,
         ball_hwnd,
     }) = ctx
     else {
@@ -423,19 +572,12 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         let config = SwoopConfig::load_or_default(data_dir.join("config.toml")).unwrap_or_default();
         let vault = default_secret_vault(&data_dir);
 
-        let model: Arc<dyn OperatorModel> = match config
-            .find_provider(None)
-            .and_then(|entry| build_operator_model(entry, vault.as_ref(), config.jpeg_quality).ok())
-        {
-            Some(real) => real,
-            None => {
-                warn!("No configured API key found; running task with MockOperatorModel");
-                Arc::new(MockOperatorModel::default())
-            }
-        };
+        let live = LiveCollaboration::from_voice(&config.voice, vault.as_ref());
+        let model = get_or_build_cached_model(&config, vault);
 
         let skills = load_skills(data_dir.join("skills")).unwrap_or_default();
-        let effective_instruction = if let Some(skill) = match_skill(&skills, &instruction) {
+        let matched_skill = match_skill(&skills, &instruction);
+        let effective_instruction = if let Some(skill) = matched_skill {
             format!("{instruction}\n\n{}", skill.to_prompt_block())
         } else {
             instruction.clone()
@@ -458,49 +600,149 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         let audit_writer = Arc::new(swoop_telemetry::JsonlAuditWriter::new(
             data_dir.join("logs"),
         ));
+        let mut tool_registry = ToolRegistry::new();
+        // Always register the lightweight 1-parameter `browser__open_url` helper so web services
+        // can be opened directly in the default browser without visual taskbar guessing.
+        tool_registry.register("browser", Arc::new(BrowserHelperProvider));
+        if config.enable_local_tools || matched_skill.is_some() {
+            register_core_builtin_tools(&mut tool_registry);
+            register_platform_tools(&mut tool_registry, platform.clone());
+        }
+
         let platform_for_obs = platform.clone();
+        let platform_for_teach = platform.clone();
+        let platform_for_aim = platform.clone();
+        let store_for_pref = store.clone();
+        let ov_for_pref = overlay.clone();
+        let user_prefs = load_user_preferences(&store);
+
+        let live_platform = platform.clone();
+        let live_steering = steering.clone();
+        let privacy_masks = PrivacyMaskConfig::default();
         let mut engine = SwoopEngine::new(platform, model, PolicyEngine::new(policy_cfg))
             .with_steering(steering)
+            .with_privacy_mask(privacy_masks.clone())
+            .with_tool_registry(Arc::new(tool_registry))
             .with_audit_writer(audit_writer)
-            .with_observer(observer);
-
-        let ov_for_action = overlay.clone();
-        engine = engine.with_action_observer(Arc::new(move |action: &AgentAction| {
-            let target_norm = match action {
-                AgentAction::Click { point, .. } | AgentAction::Scroll { point, .. } => {
-                    Some(*point)
+            .with_observer(observer)
+            .with_user_preferences(user_prefs)
+            .with_preference_observer(Arc::new(move |pref: &str| {
+                save_user_preference(&store_for_pref, pref);
+                if let Some(ov) = &ov_for_pref {
+                    ov.show_toast(format!("已记住你的偏好：{pref}"), false, 2400);
                 }
-                AgentAction::Drag { from, .. } => Some(*from),
-                _ => None,
-            };
-
-            if let Some(pt) = target_norm {
-                if let Ok(displays) = platform_for_obs.list_displays()
+            }))
+            .with_aim_observer(AimHook(Arc::new(move |pt| {
+                if let Ok(displays) = platform_for_aim.list_displays()
                     && let Some(primary) = displays.into_iter().next()
                 {
                     let phys = primary.to_physical(pt);
-                    // Synchronously wait until the butterfly visibly lands on (phys.x, phys.y)!
-                    fly_butterfly_and_wait_landing(ball_hwnd_raw, phys.x, phys.y);
+                    dispatch_butterfly_aim(ball_hwnd_raw, phys.x, phys.y);
                 }
-                if let Some(ov) = &ov_for_action {
-                    ov.show_mark(pt, None, 750);
+            })));
+
+        if teach_mode {
+            let ov_for_teach = overlay.clone();
+            engine = engine.with_teach_observer(Arc::new(move |ev: TeachEvent| match ev {
+                TeachEvent::ShowGuide {
+                    action,
+                    instruction,
+                    ..
+                } => {
+                    let target_norm = match &action {
+                        AgentAction::Click { point, .. }
+                        | AgentAction::Scroll { point, .. }
+                        | AgentAction::Annotate { point, .. } => Some(*point),
+                        AgentAction::Drag { from, .. } => Some(*from),
+                        _ => None,
+                    };
+                    if let Some(pt) = target_norm {
+                        if let Ok(displays) = platform_for_teach.list_displays()
+                            && let Some(primary) = displays.into_iter().next()
+                        {
+                            let phys = primary.to_physical(pt);
+                            // Land beside the highlighted control so the user can click unimpeded.
+                            fly_butterfly_and_wait_landing(ball_hwnd_raw, phys.x - 42, phys.y - 36);
+                        }
+                        if let Some(ov) = &ov_for_teach {
+                            ov.show_teach_mark(pt, instruction, 180_000);
+                            ov.show_toast(
+                                "教学指路中：请按高亮框自行操作（双击 Esc 退出）",
+                                false,
+                                180_000,
+                            );
+                        }
+                    } else if let Some(ov) = &ov_for_teach {
+                        ov.show_toast(instruction, false, 180_000);
+                    }
                 }
-            } else if let AgentAction::OpenApp { app_name } = action
-                && let Some(ov) = &ov_for_action
-            {
-                ov.show_toast(format!("正在打开 {app_name}…"), false, 1600);
-            }
-        }));
+                TeachEvent::Settling => {
+                    if let Some(ov) = &ov_for_teach {
+                        ov.clear();
+                        ov.show_toast("已检测到操作，正在观察界面变化…", false, 2_500);
+                    }
+                }
+                TeachEvent::ClearGuide => {
+                    if let Some(ov) = &ov_for_teach {
+                        ov.clear();
+                    }
+                }
+            }));
+        } else {
+            let ov_for_action = overlay.clone();
+            engine = engine.with_action_observer(Arc::new(move |action: &AgentAction| {
+                let target_norm = match action {
+                    AgentAction::Click { point, .. }
+                    | AgentAction::ZoomClick { point, .. }
+                    | AgentAction::Move { point }
+                    | AgentAction::Scroll { point, .. } => Some(*point),
+                    AgentAction::Drag { from, .. } => Some(*from),
+                    _ => None,
+                };
+
+                if let Some(pt) = target_norm {
+                    if let Ok(displays) = platform_for_obs.list_displays()
+                        && let Some(primary) = displays.into_iter().next()
+                    {
+                        let phys = primary.to_physical(pt);
+                        // Fire-and-forget butterfly aim: never block Tokio worker threads waiting on animation.
+                        dispatch_butterfly_aim(ball_hwnd_raw, phys.x, phys.y);
+                    }
+                    if let Some(ov) = &ov_for_action {
+                        ov.show_mark(pt, None, 550);
+                    }
+                }
+            }));
+        }
 
         let opts = RunOptions {
-            dry_run,
-            teach_mode: false,
+            dry_run: false,
+            teach_mode,
             verify_before_click: true,
-            enable_uia_snap: true,
+            enable_uia_snap: config.enable_uia_snap,
             auto_resume_idle_ms: Some(1200),
         };
 
-        match engine.run_task(&effective_instruction, opts).await {
+        let task_result = if let Some(live) = live {
+            let (screen_tx, screen_rx) = tokio::sync::watch::channel(None);
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+            let engine = engine.with_live_screen(screen_rx);
+            let task = async {
+                let result = engine.run_task(&effective_instruction, opts).await;
+                drop(shutdown_tx);
+                result
+            };
+            let (result, ()) = tokio::join!(
+                biased;
+                task,
+                live.run(live_platform, live_steering, privacy_masks, screen_tx, shutdown_rx),
+            );
+            result
+        } else {
+            engine.run_task(&effective_instruction, opts).await
+        };
+
+        match task_result {
             Ok(report) => {
                 info!(
                     session = %report.session_id,
@@ -520,7 +762,7 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                     summary: report.summary,
                     steps_taken: report.steps_taken,
                     total_cost_usd: report.total_cost_usd,
-                    dry_run,
+                    dry_run: false,
                     created_at: chrono::Utc::now(),
                 });
             }
@@ -540,7 +782,6 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                 }
             }
         }
-
         task_running.store(false, Ordering::SeqCst);
         unsafe {
             let _ = PostMessageW(
@@ -555,6 +796,408 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
 
 /// Spawn global F8 Push-to-Talk voice capture thread wired directly into default OS speech
 /// recognition or optional configured Voice Model provider.
+fn dispatch_voice_text(ball_hwnd_raw: isize, text: String) {
+    let inbox = VOICE_INBOX.get_or_init(|| Mutex::new(std::collections::VecDeque::new()));
+    if let Ok(mut guard) = inbox.lock() {
+        guard.push_back(text);
+    }
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(ball_hwnd_raw as *mut core::ffi::c_void)),
+            WM_VOICE_SUBMIT,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+}
+
+async fn transcribe_voice_segments(
+    mut segments: tokio::sync::mpsc::UnboundedReceiver<SpeechSegment>,
+    data_dir: std::path::PathBuf,
+    voice: VoiceConfig,
+    ball_hwnd_raw: isize,
+    overlay: Option<OverlayHandle>,
+) {
+    let voice_lang =
+        if voice.language.eq_ignore_ascii_case("auto") || voice.language.trim().is_empty() {
+            None
+        } else {
+            Some(voice.language.clone())
+        };
+    let vault = default_secret_vault(&data_dir);
+    let model_client = if voice.engine == "model"
+        && let Some(provider) = voice.find_provider(None)
+    {
+        let key = resolve_secret(vault.as_ref(), &provider.key_name);
+        let endpoint = provider
+            .detected_endpoint
+            .clone()
+            .unwrap_or_else(|| provider.base_url.clone());
+        let protocol = VoiceProtocol::parse(provider.effective_protocol());
+        match UniversalTranscriber::new(
+            endpoint,
+            key,
+            provider.model_id.clone(),
+            protocol,
+            voice_lang.clone(),
+        ) {
+            Ok(client) => Some(client),
+            Err(err) => {
+                warn!(error = %err, "voice model client initialization failed");
+                if let Some(ov) = &overlay {
+                    ov.show_toast(format!("语音识别初始化失败：{err}"), true, 4200);
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let system_client = SystemSpeechRecognizer::new(voice_lang);
+
+    while let Some(segment) = segments.recv().await {
+        if segment.duration_ms < 250 {
+            continue;
+        }
+        let transcript = tokio::time::timeout(Duration::from_secs(20), async {
+            if let Some(client) = &model_client {
+                client.transcribe(&segment).await
+            } else {
+                system_client.transcribe(&segment).await
+            }
+        })
+        .await;
+        let transcript = match transcript {
+            Ok(inner) => inner,
+            Err(_) => Err(anyhow::anyhow!("语音识别超时，请重试")),
+        };
+        match transcript {
+            Ok(text) if !text.trim().is_empty() => {
+                let clean = text.trim().to_string();
+                info!(text = %clean, "voice transcript recognized");
+                if let Some(ov) = &overlay {
+                    ov.show_toast(format!("听到：「{clean}」"), false, 2600);
+                }
+                dispatch_voice_text(ball_hwnd_raw, clean);
+            }
+            Ok(_) => {
+                info!(
+                    duration_ms = segment.duration_ms,
+                    "voice transcript returned empty"
+                );
+                if let Some(ov) = &overlay {
+                    ov.show_toast("未识别到清晰语音，请再试一次", true, 2400);
+                }
+            }
+            Err(err) => {
+                warn!(error = %err, "voice transcription failed");
+                if let Some(ov) = &overlay {
+                    ov.show_toast(format!("语音识别失败：{err}"), true, 4200);
+                }
+            }
+        }
+    }
+}
+
+struct RealtimeVoiceRequest {
+    base_url: String,
+    api_key: Option<String>,
+    model: String,
+    language: Option<String>,
+    protocol: RealtimeVoiceProtocol,
+}
+
+async fn run_realtime_voice_session(
+    request: RealtimeVoiceRequest,
+    audio: tokio::sync::mpsc::UnboundedReceiver<Vec<i16>>,
+    ball_hwnd_raw: isize,
+    overlay: Option<OverlayHandle>,
+) -> bool {
+    let key = request.api_key.unwrap_or_default();
+    let session = RealtimeVoiceSession::connect(
+        &request.base_url,
+        &key,
+        &request.model,
+        request.language.as_deref(),
+        request.protocol,
+    )
+    .await;
+    let session = match session {
+        Ok(session) => session,
+        Err(err) => {
+            warn!(error = %err, "realtime voice session failed to start");
+            if let Some(ov) = &overlay {
+                ov.show_toast(format!("实时语音连接失败：{err}"), true, 4200);
+            }
+            return false;
+        }
+    };
+
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let session_task = tokio::spawn(session.run(audio, event_tx));
+    let mut received_final = false;
+    while let Some(event) = event_rx.recv().await {
+        match event {
+            RealtimeVoiceEvent::Partial(text) if !text.is_empty() => {
+                if let Some(ov) = &overlay {
+                    ov.show_toast(format!("识别中：「{text}」"), false, 1200);
+                }
+            }
+            RealtimeVoiceEvent::Partial(_) => {}
+            RealtimeVoiceEvent::Final(text) if !text.is_empty() => {
+                received_final = true;
+                if let Some(ov) = &overlay {
+                    ov.show_toast(format!("听到：「{text}」"), false, 2600);
+                }
+                dispatch_voice_text(ball_hwnd_raw, text);
+            }
+            RealtimeVoiceEvent::Final(_) => {}
+            RealtimeVoiceEvent::Error(message) => {
+                warn!(error = %message, "realtime ASR provider returned an error event");
+                if let Some(ov) = &overlay {
+                    ov.show_toast(format!("实时语音识别失败：{message}"), true, 4200);
+                }
+            }
+        }
+    }
+    match session_task.await {
+        Ok(Ok(())) => received_final,
+        Ok(Err(err)) => {
+            warn!(error = %err, "realtime voice session task failed");
+            received_final
+        }
+        Err(err) => {
+            warn!(error = %err, "realtime voice session task failed");
+            received_final
+        }
+    }
+}
+
+fn run_voice_capture_session(
+    ball_hwnd_raw: isize,
+    runtime: &tokio::runtime::Handle,
+    agent_state: &Arc<AtomicU8>,
+    overlay: &Option<OverlayHandle>,
+    mut is_active: impl FnMut() -> bool,
+) {
+    let data_dir = default_data_dir();
+    let cfg = SwoopConfig::load_or_default(data_dir.join("config.toml")).unwrap_or_default();
+    if cfg.voice.engine == "disabled" {
+        if let Some(ov) = overlay {
+            ov.show_toast("语音识别已关闭，请在控制中心开启后重试", true, 3000);
+        }
+        while is_active() {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        return;
+    }
+    let Some(microphone_lease) = MicrophoneLease::try_acquire() else {
+        warn!("microphone lease busy; ignoring overlapping voice trigger");
+        while is_active() {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        return;
+    };
+    spawn_model_warmup(runtime);
+
+    let lang = resolve_language(&cfg.language);
+    let listen_msg = match lang {
+        Lang::ZhCn => "正在聆听…（说话后松开或点击停止发送）",
+        Lang::ZhTw => "正在聆聽…（說話後放開或點擊停止傳送）",
+        Lang::JaJp => "音声入力中…（話し終えたら離すか停止を押してください）",
+        Lang::EnUs => "Listening… (release or click stop to send)",
+    };
+    agent_state.store(encode_state(AgentState::Listening), Ordering::SeqCst);
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(ball_hwnd_raw as *mut core::ffi::c_void)),
+            WM_STATE_UPDATED,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+    if let Some(ov) = overlay {
+        ov.show_toast(listen_msg, false, 10_000);
+    }
+
+    let preferred_mic = if cfg.voice.microphone.trim().is_empty() {
+        None
+    } else {
+        Some(cfg.voice.microphone.as_str())
+    };
+    let voice_lang = if cfg.voice.language.eq_ignore_ascii_case("auto")
+        || cfg.voice.language.trim().is_empty()
+    {
+        None
+    } else {
+        Some(cfg.voice.language.clone())
+    };
+    let vault = default_secret_vault(&data_dir);
+    let realtime_provider = if cfg.voice.engine == "model" {
+        cfg.voice.find_provider(None).and_then(|provider| {
+            let protocol = RealtimeVoiceProtocol::parse(provider.effective_protocol())?;
+            let key = resolve_secret(vault.as_ref(), &provider.key_name);
+            Some((
+                provider
+                    .detected_endpoint
+                    .clone()
+                    .unwrap_or_else(|| provider.base_url.clone()),
+                key,
+                provider.model_id.clone(),
+                protocol,
+            ))
+        })
+    } else {
+        None
+    };
+
+    let vad_emitted = Arc::new(AtomicBool::new(false));
+    let (recorded, realtime_fallback) =
+        if let Some((endpoint, key, model, protocol)) = realtime_provider {
+            let (audio_tx, audio_rx) = tokio::sync::mpsc::unbounded_channel();
+            let realtime_task = runtime.spawn(run_realtime_voice_session(
+                RealtimeVoiceRequest {
+                    base_url: endpoint,
+                    api_key: key,
+                    model,
+                    language: voice_lang,
+                    protocol,
+                },
+                audio_rx,
+                ball_hwnd_raw,
+                overlay.clone(),
+            ));
+            let emitted_flag = vad_emitted.clone();
+            let recorded = record_pcm16_while_streaming(
+                preferred_mic,
+                25_000,
+                is_active,
+                |chunk| {
+                    let _ = audio_tx.send(chunk);
+                },
+                |_| {
+                    emitted_flag.store(true, Ordering::SeqCst);
+                },
+            );
+            drop(microphone_lease);
+            drop(audio_tx);
+            let realtime_succeeded = runtime.block_on(realtime_task).unwrap_or(false);
+            (recorded, !realtime_succeeded)
+        } else {
+            let (segment_tx, segment_rx) = tokio::sync::mpsc::unbounded_channel();
+            runtime.spawn(transcribe_voice_segments(
+                segment_rx,
+                data_dir.clone(),
+                cfg.voice.clone(),
+                ball_hwnd_raw,
+                overlay.clone(),
+            ));
+            let emitted_flag = vad_emitted.clone();
+            let recorded =
+                record_pcm16_while_with_segments(preferred_mic, 25_000, is_active, |segment| {
+                    emitted_flag.store(true, Ordering::SeqCst);
+                    let _ = segment_tx.send(segment);
+                });
+            drop(microphone_lease);
+            drop(segment_tx);
+            (recorded, false)
+        };
+
+    agent_state.store(encode_state(AgentState::Idle), Ordering::SeqCst);
+    unsafe {
+        let _ = PostMessageW(
+            Some(HWND(ball_hwnd_raw as *mut core::ffi::c_void)),
+            WM_STATE_UPDATED,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+
+    let segment = match recorded {
+        Ok(seg) => seg,
+        Err(err) => {
+            warn!(error = %err, "microphone capture failed");
+            if let Some(ov) = overlay {
+                ov.show_toast(format!("麦克风录音失败：{err}"), true, 3600);
+            }
+            return;
+        }
+    };
+
+    if segment.duration_ms < 250 {
+        if let Some(ov) = overlay {
+            ov.show_toast("按住或录音时间太短，请再试一次", true, 2200);
+        }
+        return;
+    }
+
+    // Fallback when VAD missed quiet speech or realtime transport produced no transcript:
+    // always pass the full recorded speech buffer to batch transcription unless audio is pure silence.
+    if realtime_fallback || !vad_emitted.load(Ordering::SeqCst) {
+        let rms = LocalVad::rms(&segment.pcm16);
+        info!(
+            duration_ms = segment.duration_ms,
+            rms, realtime_fallback, "voice capture fallback dispatching full buffer"
+        );
+        if rms < 0.0012 {
+            if let Some(ov) = overlay {
+                ov.show_toast(
+                    "未检测到麦克风声音（音量过低或已静音），请检查输入设备",
+                    true,
+                    3200,
+                );
+            }
+            return;
+        }
+        let (segment_tx, segment_rx) = tokio::sync::mpsc::unbounded_channel();
+        runtime.spawn(transcribe_voice_segments(
+            segment_rx,
+            data_dir,
+            cfg.voice,
+            ball_hwnd_raw,
+            overlay.clone(),
+        ));
+        let _ = segment_tx.send(segment);
+    }
+}
+
+pub fn toggle_palette_voice_recording() -> bool {
+    if PALETTE_VOICE_ACTIVE
+        .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        return false;
+    }
+    let ctx = UI_STATE.with(|c| {
+        c.borrow().as_ref().map(|s| {
+            (
+                s.ball_hwnd.0 as isize,
+                s.runtime.clone(),
+                s.agent_state.clone(),
+                s.overlay.clone(),
+            )
+        })
+    });
+    let Some((ball_hwnd_raw, runtime, agent_state, overlay)) = ctx else {
+        return false;
+    };
+    PALETTE_VOICE_ACTIVE.store(true, Ordering::SeqCst);
+    let _ = std::thread::Builder::new()
+        .name("swoop-palette-voice".into())
+        .spawn(move || {
+            run_voice_capture_session(ball_hwnd_raw, &runtime, &agent_state, &overlay, || {
+                PALETTE_VOICE_ACTIVE.load(Ordering::Relaxed)
+            });
+            PALETTE_VOICE_ACTIVE.store(false, Ordering::SeqCst);
+            command_box::notify_voice_state(false);
+        });
+    true
+}
+
+pub fn stop_palette_voice_recording() {
+    PALETTE_VOICE_ACTIVE.store(false, Ordering::SeqCst);
+}
+
 fn spawn_ptt_voice_thread(
     ball_hwnd: HWND,
     runtime: tokio::runtime::Handle,
@@ -565,143 +1208,22 @@ fn spawn_ptt_voice_thread(
     let _ = std::thread::Builder::new()
         .name("swoop-ptt-voice".into())
         .spawn(move || {
-            let is_f8_down =
-                || unsafe { (GetAsyncKeyState(i32::from(VK_F8.0)) as u16 & 0x8000) != 0 };
+            let is_voice_hotkey_down = || unsafe {
+                (GetAsyncKeyState(VOICE_HOTKEY_VK.load(Ordering::Relaxed)) as u16 & 0x8000) != 0
+            };
             loop {
                 std::thread::sleep(Duration::from_millis(35));
-                if !is_f8_down() {
+                if !is_voice_hotkey_down() {
                     continue;
                 }
-
-                let data_dir = default_data_dir();
-                let cfg =
-                    SwoopConfig::load_or_default(data_dir.join("config.toml")).unwrap_or_default();
-                if cfg.voice.engine == "disabled" {
-                    while is_f8_down() {
-                        std::thread::sleep(Duration::from_millis(40));
-                    }
-                    continue;
-                }
-
-                let lang = resolve_language(&cfg.language);
-                let listen_msg = match lang {
-                    Lang::ZhCn => "正在聆听…（松开 F8 发送）",
-                    Lang::ZhTw => "正在聆聽…（放開 F8 送出）",
-                    Lang::JaJp => "音声入力中…（F8 を離して送信）",
-                    Lang::EnUs => "Listening… (Release F8 to send)",
-                };
-                agent_state.store(encode_state(AgentState::Listening), Ordering::SeqCst);
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(ball_hwnd_raw as *mut core::ffi::c_void)),
-                        WM_STATE_UPDATED,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
-                if let Some(ov) = &overlay {
-                    ov.show_toast(listen_msg, false, 10_000);
-                }
-
-                let preferred_mic = if cfg.voice.microphone.trim().is_empty() {
-                    None
-                } else {
-                    Some(cfg.voice.microphone.as_str())
-                };
-                let recorded = record_pcm16_while(preferred_mic, 25_000, is_f8_down);
-                agent_state.store(encode_state(AgentState::Idle), Ordering::SeqCst);
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(ball_hwnd_raw as *mut core::ffi::c_void)),
-                        WM_STATE_UPDATED,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                }
-
-                let Ok(segment) = recorded else {
-                    if let Some(ov) = &overlay {
-                        ov.show_toast("麦克风录音失败，请检查录音设备", true, 3200);
-                    }
-                    continue;
-                };
-                if segment.duration_ms < 250 {
-                    if let Some(ov) = &overlay {
-                        ov.clear();
-                    }
-                    continue;
-                }
-
-                let ov_clone = overlay.clone();
-                runtime.spawn(async move {
-                    let vault = default_secret_vault(&data_dir);
-                    let voice_lang = if cfg.voice.language.eq_ignore_ascii_case("auto")
-                        || cfg.voice.language.trim().is_empty()
-                    {
-                        None
-                    } else {
-                        Some(cfg.voice.language.clone())
-                    };
-
-                    let transcript = if cfg.voice.engine == "model"
-                        && let Some(vp) = cfg.voice.find_provider(None)
-                    {
-                        let key = resolve_secret(vault.as_ref(), &vp.key_name);
-                        let endpoint = vp
-                            .detected_endpoint
-                            .clone()
-                            .unwrap_or_else(|| vp.base_url.clone());
-                        let proto = VoiceProtocol::parse(
-                            vp.detected_protocol.as_deref().unwrap_or(&vp.protocol),
-                        );
-                        match UniversalTranscriber::new(
-                            endpoint,
-                            key,
-                            vp.model_id.clone(),
-                            proto,
-                            voice_lang,
-                        ) {
-                            Ok(client) => client.transcribe(&segment).await,
-                            Err(err) => Err(err),
-                        }
-                    } else {
-                        SystemSpeechRecognizer::new(voice_lang)
-                            .transcribe(&segment)
-                            .await
-                    };
-
-                    match transcript {
-                        Ok(text) if !text.trim().is_empty() => {
-                            let clean = text.trim().to_string();
-                            if let Some(ov) = &ov_clone {
-                                ov.show_toast(format!("听到：「{clean}」"), false, 2600);
-                            }
-                            let inbox = VOICE_INBOX.get_or_init(|| Mutex::new(None));
-                            if let Ok(mut g) = inbox.lock() {
-                                *g = Some(clean);
-                            }
-                            unsafe {
-                                let _ = PostMessageW(
-                                    Some(HWND(ball_hwnd_raw as *mut core::ffi::c_void)),
-                                    WM_VOICE_SUBMIT,
-                                    WPARAM(0),
-                                    LPARAM(0),
-                                );
-                            }
-                        }
-                        Ok(_) => {
-                            if let Some(ov) = &ov_clone {
-                                ov.show_toast("未识别到清晰语音，请再试一次", true, 2400);
-                            }
-                        }
-                        Err(err) => {
-                            warn!(error = %err, "voice transcription failed");
-                            if let Some(ov) = &ov_clone {
-                                ov.show_toast(format!("语音识别失败：{err}"), true, 4200);
-                            }
-                        }
-                    }
-                });
+                info!("global voice hotkey pressed; starting capture");
+                run_voice_capture_session(
+                    ball_hwnd_raw,
+                    &runtime,
+                    &agent_state,
+                    &overlay,
+                    is_voice_hotkey_down,
+                );
             }
         });
 }
@@ -724,18 +1246,23 @@ pub fn run_desktop_ui(runtime: tokio::runtime::Handle) -> Result<()> {
     let data_dir = default_data_dir();
     let store = Arc::new(SqliteStore::open(data_dir.join("swoop.db"))?);
     let config = SwoopConfig::load_or_default(data_dir.join("config.toml"))?;
+    set_voice_hotkey(&config.voice_hotkey);
+    swoop_platform::win::hook::set_cancel_hotkey(&config.cancel_hotkey);
     let vault = default_secret_vault(&data_dir);
     let platform = default_platform();
 
     let lang = resolve_language(&config.language);
     let theme = resolve_theme(&config.theme);
-    let has_any_key = config
-        .providers
-        .iter()
-        .any(|p| resolve_secret(vault.as_ref(), &p.key_name).is_some());
+    let has_any_key = config.providers.iter().any(|p| {
+        if p.protocol.eq_ignore_ascii_case("chatgpt_oauth") {
+            chatgpt_oauth_status(vault.as_ref(), &p.key_name).logged_in
+        } else {
+            resolve_secret(vault.as_ref(), &p.key_name).is_some()
+        }
+    });
 
     let agent_state = Arc::new(AtomicU8::new(encode_state(AgentState::Idle)));
-    let dry_run = Arc::new(AtomicBool::new(config.default_dry_run));
+    let teach_mode = Arc::new(AtomicBool::new(config.default_teach_mode));
     let canvas_px = ball_canvas_px();
 
     unsafe {
@@ -809,7 +1336,7 @@ pub fn run_desktop_ui(runtime: tokio::runtime::Handle) -> Result<()> {
                 runtime: runtime.clone(),
                 agent_state,
                 task_running: Arc::new(AtomicBool::new(false)),
-                dry_run,
+                teach_mode,
                 lang,
                 theme,
                 cached_idle,
@@ -832,7 +1359,10 @@ pub fn run_desktop_ui(runtime: tokio::runtime::Handle) -> Result<()> {
 
         command_box::init_command_box(hinstance, ball_hwnd, store.clone());
 
-        if !has_any_key {
+        if has_any_key {
+            spawn_model_warmup(&runtime);
+        }
+        if !has_any_key || !config.onboarding_completed {
             control_center::open_control_center(hinstance, ball_hwnd, runtime);
         }
 
@@ -893,6 +1423,10 @@ unsafe fn remove_tray_icon(hwnd: HWND) {
 }
 
 fn sync_all_surfaces() {
+    invalidate_model_cache();
+    if let Some(rt) = UI_STATE.with(|c| c.borrow().as_ref().map(|s| s.runtime.clone())) {
+        spawn_model_warmup(&rt);
+    }
     let cfg =
         SwoopConfig::load_or_default(default_data_dir().join("config.toml")).unwrap_or_default();
     let new_lang = resolve_language(&cfg.language);
@@ -909,7 +1443,8 @@ fn sync_all_surfaces() {
             s.cached_hover =
                 rasterize_butterfly_bgra(s.canvas_px, 0, new_theme, true, 0.0, 0.0, false);
         }
-        s.dry_run.store(cfg.default_dry_run, Ordering::Relaxed);
+        s.teach_mode
+            .store(cfg.default_teach_mode, Ordering::Relaxed);
         let sprite = if s.hovered {
             s.cached_hover.clone()
         } else {
@@ -936,10 +1471,10 @@ fn toggle_command_palette() {
 }
 
 fn show_context_menu(owner: HWND) {
-    let (is_dry_run, lang) = UI_STATE.with(|c| {
+    let (is_teach_mode, lang) = UI_STATE.with(|c| {
         c.borrow()
             .as_ref()
-            .map(|s| (s.dry_run.load(Ordering::Relaxed), s.lang))
+            .map(|s| (s.teach_mode.load(Ordering::Relaxed), s.lang))
             .unwrap_or((false, Lang::ZhCn))
     });
     let s = native_strings(lang);
@@ -952,7 +1487,7 @@ fn show_context_menu(owner: HWND) {
         };
         let w_cmd = to_wide(s.menu_open_command);
         let w_ctrl = to_wide(s.menu_open_control);
-        let w_dry = to_wide(s.menu_dry_run);
+        let w_teach = to_wide(s.menu_teach_mode);
         let w_stop = to_wide(s.menu_stop_task);
         let w_quit = to_wide(s.menu_quit);
 
@@ -964,12 +1499,16 @@ fn show_context_menu(owner: HWND) {
             PCWSTR(w_ctrl.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let dry_flag = if is_dry_run { MF_CHECKED } else { MF_UNCHECKED };
+        let teach_flag = if is_teach_mode {
+            MF_CHECKED
+        } else {
+            MF_UNCHECKED
+        };
         let _ = AppendMenuW(
             menu,
-            MF_STRING | dry_flag,
-            CMD_TOGGLE_DRY_RUN,
-            PCWSTR(w_dry.as_ptr()),
+            MF_STRING | teach_flag,
+            CMD_TOGGLE_TEACH_MODE,
+            PCWSTR(w_teach.as_ptr()),
         );
         let _ = AppendMenuW(menu, MF_STRING, CMD_STOP_TASK, PCWSTR(w_stop.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1371,7 +1910,7 @@ unsafe extern "system" fn ball_wnd_proc(
             let text = VOICE_INBOX
                 .get()
                 .and_then(|m| m.lock().ok())
-                .and_then(|mut g| g.take());
+                .and_then(|mut g| g.pop_front());
             if let Some(txt) = text {
                 submit_instruction_from_ui(&txt);
             }
@@ -1408,7 +1947,7 @@ unsafe extern "system" fn ball_wnd_proc(
                         target_x: dst_x as f32,
                         target_y: dst_y as f32,
                         started_at: Instant::now(),
-                        duration_ms: 155.0,
+                        duration_ms: 115.0,
                         returning_home: false,
                         arrived: false,
                     });
@@ -1783,7 +2322,7 @@ unsafe extern "system" fn ball_wnd_proc(
             match cmd {
                 CMD_OPEN_INPUT => toggle_command_palette(),
                 CMD_OPEN_CONTROL_CENTER => open_control_center_from_ui(),
-                CMD_TOGGLE_DRY_RUN => toggle_dry_run_from_ui(),
+                CMD_TOGGLE_TEACH_MODE => toggle_teach_mode_from_ui(),
                 CMD_STOP_TASK => {
                     UI_STATE.with(|c| {
                         if let Some(s) = c.borrow().as_ref() {

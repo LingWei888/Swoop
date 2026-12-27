@@ -7,6 +7,7 @@
 #![cfg(target_os = "windows")]
 #![allow(unsafe_code)]
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use swoop_vision::NormalizedPoint;
@@ -22,7 +23,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWriteCreateFactory, IDWriteFactory,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_WRAP, DWriteCreateFactory, IDWriteFactory,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -45,6 +46,7 @@ const TIMER_EXPIRE_ID: usize = 77;
 struct ActiveMark {
     point: NormalizedPoint,
     label: Option<String>,
+    is_teach: bool,
     expires_at: Instant,
 }
 
@@ -61,6 +63,13 @@ struct OverlayState {
     toast: Option<ActiveToast>,
     screen_w: i32,
     screen_h: i32,
+    dirty: bool,
+    visible: bool,
+}
+
+thread_local! {
+    static D2D_FACTORY: RefCell<Option<ID2D1Factory>> = const { RefCell::new(None) };
+    static DWRITE_FACTORY: RefCell<Option<IDWriteFactory>> = const { RefCell::new(None) };
 }
 
 static OVERLAY_STATE: OnceLock<Arc<Mutex<OverlayState>>> = OnceLock::new();
@@ -85,6 +94,8 @@ impl OverlayHandle {
                     toast: None,
                     screen_w,
                     screen_h,
+                    dirty: false,
+                    visible: false,
                 }))
             })
             .clone();
@@ -110,8 +121,8 @@ impl OverlayHandle {
                 WS_POPUP,
                 0,
                 0,
-                screen_w,
-                screen_h,
+                1,
+                1,
                 None,
                 None,
                 Some(hinstance),
@@ -120,6 +131,8 @@ impl OverlayHandle {
             .ok()?;
 
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            // Pre-initialize a 1x1 fully transparent layered surface so showing never flashes gray.
+            render_overlay_region(hwnd, 0, 0, 1, 1, screen_w, screen_h, &[], None);
             let _ = SetTimer(Some(hwnd), TIMER_EXPIRE_ID, 250, None);
 
             Some(Self {
@@ -135,12 +148,30 @@ impl OverlayHandle {
             guard.marks.push(ActiveMark {
                 point,
                 label,
+                is_teach: false,
                 expires_at: Instant::now() + Duration::from_millis(duration_ms.clamp(400, 30_000)),
             });
             if guard.marks.len() > 8 {
                 let excess = guard.marks.len() - 8;
                 guard.marks.drain(0..excess);
             }
+            guard.dirty = true;
+        }
+        self.notify_refresh();
+    }
+
+    /// Display a persistent, high-clarity Teach / Guide highlight box & step instruction card.
+    pub fn show_teach_mark(&self, point: NormalizedPoint, label: String, duration_ms: u64) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.marks.clear();
+            guard.marks.push(ActiveMark {
+                point,
+                label: Some(label),
+                is_teach: true,
+                expires_at: Instant::now()
+                    + Duration::from_millis(duration_ms.clamp(1_000, 180_000)),
+            });
+            guard.dirty = true;
         }
         self.notify_refresh();
     }
@@ -155,17 +186,21 @@ impl OverlayHandle {
             guard.toast = Some(ActiveToast {
                 text: msg,
                 is_error,
-                expires_at: Instant::now() + Duration::from_millis(duration_ms.clamp(800, 15_000)),
+                expires_at: Instant::now() + Duration::from_millis(duration_ms.clamp(800, 180_000)),
             });
+            guard.dirty = true;
         }
         self.notify_refresh();
     }
 
     /// Clear all active on-screen annotations immediately.
     pub fn clear(&self) {
-        if let Ok(mut guard) = self.state.lock() {
+        if let Ok(mut guard) = self.state.lock()
+            && (!guard.marks.is_empty() || guard.toast.is_some())
+        {
             guard.marks.clear();
             guard.toast = None;
+            guard.dirty = true;
         }
         self.notify_refresh();
     }
@@ -193,27 +228,49 @@ unsafe extern "system" fn overlay_wnd_proc(
             let snapshot = OVERLAY_STATE
                 .get()
                 .and_then(|s| s.lock().ok())
-                .map(|mut guard| {
+                .and_then(|mut guard| {
                     let now = Instant::now();
+                    let prev_marks = guard.marks.len();
                     guard.marks.retain(|m| m.expires_at > now);
+                    if guard.marks.len() != prev_marks {
+                        guard.dirty = true;
+                    }
                     if guard.toast.as_ref().is_some_and(|t| t.expires_at <= now) {
                         guard.toast = None;
+                        guard.dirty = true;
                     }
-                    (
+                    if !guard.dirty {
+                        return None;
+                    }
+                    guard.dirty = false;
+                    let was_visible = guard.visible;
+                    let now_visible = !guard.marks.is_empty() || guard.toast.is_some();
+                    guard.visible = now_visible;
+                    Some((
                         guard.screen_w,
                         guard.screen_h,
                         guard.marks.clone(),
                         guard.toast.clone(),
-                    )
+                        was_visible,
+                        now_visible,
+                    ))
                 });
 
-            if let Some((sw, sh, marks, toast)) = snapshot {
+            if let Some((sw, sh, marks, toast, was_visible, now_visible)) = snapshot {
                 unsafe {
-                    if marks.is_empty() && toast.is_none() {
-                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    if !now_visible {
+                        if was_visible {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
+                        }
                     } else {
-                        render_overlay_layered(hwnd, sw, sh, &marks, toast.as_ref());
-                        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        // Compute tight bounding region so simple marks/toasts NEVER cover the
+                        // entire 2K/4K screen (eliminating fullscreen DWM gray flashes completely).
+                        let (rx, ry, rw, rh) =
+                            compute_overlay_bounds(sw, sh, &marks, toast.as_ref());
+                        render_overlay_region(hwnd, rx, ry, rw, rh, sw, sh, &marks, toast.as_ref());
+                        if !was_visible {
+                            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                        }
                     }
                 }
             }
@@ -223,8 +280,54 @@ unsafe extern "system" fn overlay_wnd_proc(
     }
 }
 
-unsafe fn render_overlay_layered(
+/// Compute a minimal pixel rectangle covering all active marks and/or top toast pill.
+fn compute_overlay_bounds(
+    sw: i32,
+    sh: i32,
+    marks: &[ActiveMark],
+    toast: Option<&ActiveToast>,
+) -> (i32, i32, i32, i32) {
+    let mut min_x = sw;
+    let mut min_y = sh;
+    let mut max_x = 0i32;
+    let mut max_y = 0i32;
+
+    if let Some(t) = toast {
+        let chars = t.text.chars().count().min(64);
+        let est_w = (chars as f32 * 11.5 + 72.0).clamp(188.0, (sw as f32 * 0.68).max(328.0)) as i32;
+        let left = ((sw - est_w) / 2 - 8).max(0);
+        min_x = min_x.min(left);
+        min_y = min_y.min(18);
+        max_x = max_x.max((left + est_w + 16).min(sw));
+        max_y = max_y.max(76.min(sh));
+    }
+
+    for m in marks {
+        let cx = (m.point.x.clamp(0.0, 1.0) * (sw - 1) as f32).round() as i32;
+        let cy = (m.point.y.clamp(0.0, 1.0) * (sh - 1) as f32).round() as i32;
+        let (pad_l, pad_r, pad_v) = if m.label.is_some() {
+            (410, 410, 120)
+        } else {
+            (40, 40, 40)
+        };
+        min_x = min_x.min((cx - pad_l).max(0));
+        min_y = min_y.min((cy - pad_v).max(0));
+        max_x = max_x.max((cx + pad_r).min(sw));
+        max_y = max_y.max((cy + pad_v).min(sh));
+    }
+
+    let rw = (max_x - min_x).max(1);
+    let rh = (max_y - min_y).max(1);
+    (min_x, min_y, rw, rh)
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn render_overlay_region(
     hwnd: HWND,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
     sw: i32,
     sh: i32,
     marks: &[ActiveMark],
@@ -243,8 +346,8 @@ unsafe fn render_overlay_layered(
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: sw,
-            biHeight: -sh,
+            biWidth: rw,
+            biHeight: -rh,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -265,18 +368,19 @@ unsafe fn render_overlay_layered(
     };
 
     if !bits.is_null() {
-        let len = (sw.max(0) as usize) * (sh.max(0) as usize) * 4;
+        let len = (rw.max(0) as usize) * (rh.max(0) as usize) * 4;
         unsafe { std::ptr::write_bytes(bits as *mut u8, 0, len) };
     }
 
     let prev = unsafe { SelectObject(mem_dc, dib.into()) };
 
-    // Paint with Direct2D + DirectWrite onto the premultiplied-alpha DIB DC.
-    unsafe { paint_marks_d2d(mem_dc, sw, sh, marks, toast) };
+    if !marks.is_empty() || toast.is_some() {
+        unsafe { paint_marks_d2d(mem_dc, rx, ry, rw, rh, sw, sh, marks, toast) };
+    }
 
-    let dst_pt = POINT { x: 0, y: 0 };
+    let dst_pt = POINT { x: rx, y: ry };
     let src_pt = POINT { x: 0, y: 0 };
-    let sz = SIZE { cx: sw, cy: sh };
+    let sz = SIZE { cx: rw, cy: rh };
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
         BlendFlags: 0,
@@ -303,16 +407,27 @@ unsafe fn render_overlay_layered(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 unsafe fn paint_marks_d2d(
     hdc: windows::Win32::Graphics::Gdi::HDC,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
     sw: i32,
     sh: i32,
     marks: &[ActiveMark],
     toast: Option<&ActiveToast>,
 ) {
-    let Ok(factory): Result<ID2D1Factory, _> =
-        (unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) })
-    else {
+    let factory = D2D_FACTORY.with(|cell| {
+        if cell.borrow().is_none()
+            && let Ok(f) = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
+        {
+            *cell.borrow_mut() = Some(f);
+        }
+        cell.borrow().clone()
+    });
+    let Some(factory) = factory else {
         return;
     };
 
@@ -335,15 +450,21 @@ unsafe fn paint_marks_d2d(
     let bind_rect = RECT {
         left: 0,
         top: 0,
-        right: sw,
-        bottom: sh,
+        right: rw,
+        bottom: rh,
     };
     if unsafe { rt.BindDC(hdc, &bind_rect) }.is_err() {
         return;
     }
 
-    let dwrite: Option<IDWriteFactory> =
-        unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok();
+    let dwrite: Option<IDWriteFactory> = DWRITE_FACTORY.with(|cell| {
+        if cell.borrow().is_none()
+            && let Ok(dw) = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }
+        {
+            *cell.borrow_mut() = Some(dw);
+        }
+        cell.borrow().clone()
+    });
 
     let text_format = dwrite.as_ref().and_then(|dw| {
         let fmt = unsafe {
@@ -452,9 +573,12 @@ unsafe fn paint_marks_d2d(
             )
             .ok();
 
+        let ox = rx as f32;
+        let oy = ry as f32;
+
         for mark in marks {
-            let cx = mark.point.x.clamp(0.0, 1.0) * (sw - 1) as f32;
-            let cy = mark.point.y.clamp(0.0, 1.0) * (sh - 1) as f32;
+            let cx = mark.point.x.clamp(0.0, 1.0) * (sw - 1) as f32 - ox;
+            let cy = mark.point.y.clamp(0.0, 1.0) * (sh - 1) as f32 - oy;
             let make_ellipse = |r: f32| {
                 let mut e = D2D1_ELLIPSE {
                     radiusX: r,
@@ -466,14 +590,42 @@ unsafe fn paint_marks_d2d(
                 e
             };
 
-            if let Some(b) = &halo_brush {
-                rt.FillEllipse(&make_ellipse(28.0), b);
-            }
-            if let Some(b) = &ring_brush {
-                rt.DrawEllipse(&make_ellipse(20.0), b, 2.4, None);
-            }
-            if let Some(b) = &core_brush {
-                rt.FillEllipse(&make_ellipse(4.5), b);
+            if mark.is_teach {
+                // Prominent target highlight frame + inner reticle so the underlying UI remains readable.
+                let box_w = 72.0_f32;
+                let box_h = 44.0_f32;
+                let bx = (cx - box_w * 0.5).clamp(8.0 - ox, sw as f32 - box_w - 8.0 - ox);
+                let by = (cy - box_h * 0.5).clamp(8.0 - oy, sh as f32 - box_h - 8.0 - oy);
+                let target_rect = D2D_RECT_F {
+                    left: bx,
+                    top: by,
+                    right: bx + box_w,
+                    bottom: by + box_h,
+                };
+                let target_rounded = D2D1_ROUNDED_RECT {
+                    rect: target_rect,
+                    radiusX: 11.0,
+                    radiusY: 11.0,
+                };
+                if let Some(b) = &halo_brush {
+                    rt.FillRoundedRectangle(&target_rounded, b);
+                }
+                if let Some(b) = &ring_brush {
+                    rt.DrawRoundedRectangle(&target_rounded, b, 2.8, None);
+                }
+                if let Some(b) = &core_brush {
+                    rt.FillEllipse(&make_ellipse(4.0), b);
+                }
+            } else {
+                if let Some(b) = &halo_brush {
+                    rt.FillEllipse(&make_ellipse(28.0), b);
+                }
+                if let Some(b) = &ring_brush {
+                    rt.DrawEllipse(&make_ellipse(20.0), b, 2.4, None);
+                }
+                if let Some(b) = &core_brush {
+                    rt.FillEllipse(&make_ellipse(4.5), b);
+                }
             }
 
             if let (Some(label), Some(bg), Some(border), Some(tb), Some(tf)) = (
@@ -483,33 +635,81 @@ unsafe fn paint_marks_d2d(
                 &text_brush,
                 &text_format,
             ) {
-                let est_w = (label.chars().count() as f32 * 11.5 + 32.0).clamp(112.0, 380.0);
-                let pill_h = 32.0_f32;
-                let left = (cx + 28.0).min(sw as f32 - est_w - 14.0).max(14.0);
-                let top = (cy - pill_h / 2.0).clamp(14.0, sh as f32 - pill_h - 14.0);
-                let rect = D2D_RECT_F {
-                    left,
-                    top,
-                    right: left + est_w,
-                    bottom: top + pill_h,
-                };
-                let rounded = D2D1_ROUNDED_RECT {
-                    rect,
-                    radiusX: 10.0,
-                    radiusY: 10.0,
-                };
-                rt.FillRoundedRectangle(&rounded, bg);
-                rt.DrawRoundedRectangle(&rounded, border, 1.2, None);
+                if mark.is_teach {
+                    let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                    let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                    let chars = label.chars().count();
+                    let est_w = (chars as f32 * 13.0 + 34.0).clamp(180.0, 340.0);
+                    let lines = ((chars as f32 * 13.0) / (est_w - 28.0)).ceil().max(1.0);
+                    let pill_h = (lines * 20.0 + 18.0).clamp(38.0, 96.0);
+                    let prefer_right = cx + ox + 46.0 + est_w <= sw as f32 - 14.0;
+                    let left = if prefer_right {
+                        cx + 46.0
+                    } else {
+                        (cx - 46.0 - est_w).max(14.0 - ox)
+                    };
+                    let top = (cy - pill_h * 0.5).clamp(14.0 - oy, sh as f32 - pill_h - 14.0 - oy);
+                    let rect = D2D_RECT_F {
+                        left,
+                        top,
+                        right: left + est_w,
+                        bottom: top + pill_h,
+                    };
+                    let rounded = D2D1_ROUNDED_RECT {
+                        rect,
+                        radiusX: 12.0,
+                        radiusY: 12.0,
+                    };
+                    rt.FillRoundedRectangle(&rounded, bg);
+                    rt.DrawRoundedRectangle(&rounded, border, 1.5, None);
 
-                let wide: Vec<u16> = label.encode_utf16().collect();
-                rt.DrawText(
-                    &wide,
-                    tf,
-                    &rect,
-                    tb,
-                    D2D1_DRAW_TEXT_OPTIONS_NONE,
-                    Default::default(),
-                );
+                    let pad_rect = D2D_RECT_F {
+                        left: rect.left + 12.0,
+                        top: rect.top + 6.0,
+                        right: rect.right - 12.0,
+                        bottom: rect.bottom - 6.0,
+                    };
+                    let wide: Vec<u16> = label.encode_utf16().collect();
+                    rt.DrawText(
+                        &wide,
+                        tf,
+                        &pad_rect,
+                        tb,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        Default::default(),
+                    );
+                    let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                } else {
+                    let est_w = (label.chars().count() as f32 * 11.5 + 32.0).clamp(112.0, 380.0);
+                    let pill_h = 32.0_f32;
+                    let left = (cx + 28.0)
+                        .min(sw as f32 - est_w - 14.0 - ox)
+                        .max(14.0 - ox);
+                    let top = (cy - pill_h / 2.0).clamp(14.0 - oy, sh as f32 - pill_h - 14.0 - oy);
+                    let rect = D2D_RECT_F {
+                        left,
+                        top,
+                        right: left + est_w,
+                        bottom: top + pill_h,
+                    };
+                    let rounded = D2D1_ROUNDED_RECT {
+                        rect,
+                        radiusX: 10.0,
+                        radiusY: 10.0,
+                    };
+                    rt.FillRoundedRectangle(&rounded, bg);
+                    rt.DrawRoundedRectangle(&rounded, border, 1.2, None);
+
+                    let wide: Vec<u16> = label.encode_utf16().collect();
+                    rt.DrawText(
+                        &wide,
+                        tf,
+                        &rect,
+                        tb,
+                        D2D1_DRAW_TEXT_OPTIONS_NONE,
+                        Default::default(),
+                    );
+                }
             }
         }
 
@@ -527,8 +727,8 @@ unsafe fn paint_marks_d2d(
             let est_w = (display_text.chars().count() as f32 * 11.5 + 64.0)
                 .clamp(180.0, (sw as f32 * 0.65).max(320.0));
             let pill_h = 40.0_f32;
-            let left = ((sw as f32) - est_w) * 0.5;
-            let top = 26.0_f32;
+            let left = ((sw as f32) - est_w) * 0.5 - ox;
+            let top = 26.0_f32 - oy;
             let pill_rect = D2D_RECT_F {
                 left,
                 top,

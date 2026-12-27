@@ -13,6 +13,8 @@ mod command_box;
 mod control_center;
 mod i18n;
 #[cfg(target_os = "windows")]
+mod live_collaboration;
+#[cfg(target_os = "windows")]
 mod overlay;
 #[cfg(target_os = "windows")]
 mod theme;

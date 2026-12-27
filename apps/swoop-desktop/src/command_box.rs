@@ -1,5 +1,5 @@
 //! Raycast / Spotlight / ChatGPT Desktop-style floating Command Palette powered by WebView2.
-//! Features: butterfly brand mark, active model pill, Dry-Run & Teach quick toggles,
+//! Features: butterfly brand mark, active model pill, Live / Teach quick toggle,
 //! Control Center shortcut, SQLite draft persistence on blur/Esc, Up/Down history recall,
 //! mid-turn live steering, `WDA_EXCLUDEFROMCAPTURE` screenshot stealth, and live i18n/theme sync.
 
@@ -12,6 +12,7 @@ use crate::win_ui;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::sync::Arc;
+use swoop_models::chatgpt_oauth_status;
 use swoop_storage::{
     DraftStore, InputDraft, SqliteStore, SwoopConfig, default_data_dir, default_secret_vault,
     resolve_secret,
@@ -29,11 +30,11 @@ use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM}
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, GetClientRect, GetSystemMetrics, GetWindowRect, IDC_ARROW,
-    IsWindowVisible, LoadCursorW, RegisterClassExW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow, WA_INACTIVE,
-    WDA_EXCLUDEFROMCAPTURE, WM_ACTIVATE, WM_DESTROY, WM_SIZE, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassExW, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOW, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, SetWindowTextW, ShowWindow,
+    WA_INACTIVE, WDA_EXCLUDEFROMCAPTURE, WM_ACTIVATE, WM_APP, WM_DESTROY, WM_SIZE, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 use windows62::Win32::Foundation::{HWND as HWND62, RECT as RECT62};
@@ -41,6 +42,7 @@ use windows62::core::{Interface as Interface62, PCWSTR as PCWSTR62, PWSTR as PWS
 
 const PALETTE_W_DIP: i32 = 600;
 const PALETTE_H_DIP: i32 = 104;
+const WM_CMD_VOICE_STATE: u32 = WM_APP + 61;
 
 fn palette_pixel_size() -> (i32, i32) {
     let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(800);
@@ -66,8 +68,9 @@ enum CommandUiEvent {
     Ready,
     SaveDraft { text: String, cursor_pos: usize },
     Submit { text: String },
+    ToggleVoice,
     Hide,
-    ToggleDryRun,
+    ToggleTeachMode,
     OpenControlCenter,
 }
 
@@ -80,7 +83,7 @@ struct PalettePayload {
     active_provider: String,
     active_model: String,
     key_ready: bool,
-    dry_run: bool,
+    teach_mode: bool,
     draft_text: String,
     cursor_pos: usize,
     history: Vec<String>,
@@ -368,6 +371,7 @@ fn handle_command_event(hwnd: HWND, raw_json: &str) {
             });
         }
         CommandUiEvent::Submit { text } => {
+            win_ui::stop_palette_voice_recording();
             CMD_BOX.with(|c| {
                 if let Some(s) = c.borrow().as_ref() {
                     let _ = s.store.clear_draft();
@@ -378,11 +382,23 @@ fn handle_command_event(hwnd: HWND, raw_json: &str) {
             }
             win_ui::submit_instruction_from_ui(&text);
         }
-        CommandUiEvent::Hide => unsafe {
-            let _ = ShowWindow(hwnd, SW_HIDE);
-        },
-        CommandUiEvent::ToggleDryRun => {
-            win_ui::toggle_dry_run_from_ui();
+        CommandUiEvent::ToggleVoice => {
+            let active = win_ui::toggle_palette_voice_recording();
+            post_voice_state_to_webview(active);
+            if !active {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
+        }
+        CommandUiEvent::Hide => {
+            win_ui::stop_palette_voice_recording();
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
+        CommandUiEvent::ToggleTeachMode => {
+            win_ui::toggle_teach_mode_from_ui();
         }
         CommandUiEvent::OpenControlCenter => {
             unsafe {
@@ -393,6 +409,42 @@ fn handle_command_event(hwnd: HWND, raw_json: &str) {
     }
 }
 
+pub fn notify_voice_state(recording: bool) {
+    let hwnd = CMD_BOX.with(|c| c.borrow().as_ref().map(|s| s.hwnd));
+    if let Some(hwnd) = hwnd {
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_CMD_VOICE_STATE,
+                WPARAM(usize::from(recording)),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+fn post_voice_state_to_webview(recording: bool) {
+    CMD_BOX.with(|c| {
+        let guard = c.borrow();
+        let Some(state) = guard.as_ref() else {
+            return;
+        };
+        let payload = serde_json::json!({
+            "type": "voice_state",
+            "recording": recording
+        });
+        if let Some(ctrl) = state.ctrl.as_ref()
+            && let Ok(wv) = unsafe { ctrl.CoreWebView2() }
+            && let Ok(json) = serde_json::to_string(&payload)
+        {
+            let wide: Vec<u16> = json.encode_utf16().chain(std::iter::once(0)).collect();
+            unsafe {
+                let _ = wv.PostWebMessageAsJson(PCWSTR62(wide.as_ptr()));
+            }
+        }
+    });
+}
+
 fn push_state_to_webview(focus: bool) {
     let data_dir = default_data_dir();
     let cfg = SwoopConfig::load_or_default(data_dir.join("config.toml")).unwrap_or_default();
@@ -401,8 +453,12 @@ fn push_state_to_webview(focus: bool) {
     let theme = resolve_theme(&cfg.theme);
 
     let (active_provider, active_model, key_ready) = if let Some(entry) = cfg.find_provider(None) {
-        let ready = entry.protocol.eq_ignore_ascii_case("ollama")
-            || resolve_secret(vault.as_ref(), &entry.key_name).is_some();
+        let ready = if entry.protocol.eq_ignore_ascii_case("chatgpt_oauth") {
+            chatgpt_oauth_status(vault.as_ref(), &entry.key_name).logged_in
+        } else {
+            entry.protocol.eq_ignore_ascii_case("ollama")
+                || resolve_secret(vault.as_ref(), &entry.key_name).is_some()
+        };
         (entry.name.clone(), entry.model_id.clone(), ready)
     } else {
         (cfg.active_provider.clone(), String::new(), false)
@@ -429,7 +485,7 @@ fn push_state_to_webview(focus: bool) {
             active_provider,
             active_model,
             key_ready,
-            dry_run: cfg.default_dry_run,
+            teach_mode: cfg.default_teach_mode,
             draft_text,
             cursor_pos,
             history,
@@ -482,10 +538,15 @@ unsafe extern "system" fn cmd_wnd_proc(
         WM_ACTIVATE => {
             let active_state = (wparam.0 & 0xFFFF) as u32;
             if active_state == WA_INACTIVE {
+                win_ui::stop_palette_voice_recording();
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
             }
+            LRESULT(0)
+        }
+        WM_CMD_VOICE_STATE => {
+            post_voice_state_to_webview(wparam.0 != 0);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -570,6 +631,24 @@ fn command_palette_html() -> &'static str {
   .send-btn:hover:not(:disabled) { opacity: 0.88; }
   .send-btn:active:not(:disabled) { transform: scale(0.95); }
   .send-btn:disabled { opacity: 0.25; cursor: default; }
+  .mic-btn {
+    width: 28px; height: 28px; border: 1px solid var(--border); border-radius: 99px;
+    background: transparent; color: var(--muted);
+    cursor: pointer; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background .15s ease, color .15s ease, border-color .15s ease;
+  }
+  .mic-btn:hover { background: var(--hover-bg); color: var(--text); }
+  .mic-btn.recording {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #ef4444;
+    animation: micPulse 1.2s ease-in-out infinite;
+  }
+  @keyframes micPulse {
+    0%, 100% { transform: scale(1); }
+    50% { transform: scale(1.06); }
+  }
   .status-bar {
     height: 34px; padding: 0 12px 0 15px;
     background: transparent;
@@ -613,8 +692,8 @@ fn command_palette_html() -> &'static str {
     background: var(--ok); display: none;
   }
   .pill.on .pill-dot { display: inline-block; }
-  .pill.warn { color: var(--warn); }
-  .pill.warn .pill-dot { background: var(--warn); display: inline-block; }
+  .pill.teach { color: #0ea5e9; }
+  .pill.teach .pill-dot { background: #0ea5e9; display: inline-block; }
   .icon-btn {
     border: none; border-radius: 6px; width: 22px; height: 22px; padding: 0;
     background: transparent; color: var(--muted); cursor: pointer;
@@ -657,6 +736,9 @@ fn command_palette_html() -> &'static str {
       </svg>
     </span>
     <input id="cmd" type="text" autocomplete="off" spellcheck="false" />
+    <button class="mic-btn" id="btnVoice" type="button" aria-label="Voice">
+      <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>
+    </button>
     <button class="send-btn" id="btnSend" type="button" disabled aria-label="Run">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>
     </button>
@@ -667,7 +749,7 @@ fn command_palette_html() -> &'static str {
       <span class="model-name" id="modelText">openai · gpt-4.1</span>
     </div>
     <div class="controls">
-      <button class="pill" id="btnDryRun" type="button"><span class="pill-dot"></span><span id="lblDryRun"></span></button>
+      <button class="pill" id="btnTeachMode" type="button"><span class="pill-dot"></span><span id="lblTeachMode"></span></button>
       <button class="icon-btn" id="btnCenter" type="button" title="Control Center">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
       </button>
@@ -679,46 +761,51 @@ fn command_palette_html() -> &'static str {
 const I18N = {
   'zh-CN': {
     placeholder: '给 Swoop 下达指令…',
+    voiceListening: '正在聆听… 再次点击麦克风发送',
+    voiceBtn: '语音输入',
     send: '执行',
     live: '实机操控',
-    dryRun: '预览(不操控)',
-    teach: '教学',
+    teach: '教学指路',
     center: '控制中心',
     noKey: '未配置密钥'
   },
   'zh-TW': {
     placeholder: '給 Swoop 下達指令…',
+    voiceListening: '正在聆聽… 再次點擊麥克風傳送',
+    voiceBtn: '語音輸入',
     send: '執行',
     live: '實機操控',
-    dryRun: '預覽(不操控)',
-    teach: '教學',
+    teach: '教學指路',
     center: '控制中心',
     noKey: '未設定金鑰'
   },
   'ja-JP': {
     placeholder: 'Swoop への指示を入力…',
+    voiceListening: '音声入力中… もう一度押して送信',
+    voiceBtn: '音声入力',
     send: '実行',
     live: '実機操作',
-    dryRun: 'プレビュー(操作なし)',
-    teach: 'ティーチ',
+    teach: 'ティーチ案内',
     center: '設定',
     noKey: 'キー未設定'
   },
   'en-US': {
     placeholder: 'Ask Swoop to do something…',
+    voiceListening: 'Listening… click mic again to send',
+    voiceBtn: 'Voice input',
     send: 'Run',
     live: 'Live',
-    dryRun: 'Dry-Run (No Click)',
-    teach: 'Teach',
+    teach: 'Teach Guide',
     center: 'Control Center',
     noKey: 'Key missing'
   }
 };
 
 const input = document.getElementById('cmd');
+const btnVoice = document.getElementById('btnVoice');
 const btnSend = document.getElementById('btnSend');
-const btnDryRun = document.getElementById('btnDryRun');
-const lblDryRun = document.getElementById('lblDryRun');
+const btnTeachMode = document.getElementById('btnTeachMode');
+const lblTeachMode = document.getElementById('lblTeachMode');
 const btnCenter = document.getElementById('btnCenter');
 const keyDot = document.getElementById('keyDot');
 const modelText = document.getElementById('modelText');
@@ -796,8 +883,12 @@ input.addEventListener('keydown', (e) => {
   }
 });
 
+let currentDict = I18N['zh-CN'];
+let isVoiceRecording = false;
+
+btnVoice.addEventListener('click', () => post({ type: 'toggle_voice' }));
 btnSend.addEventListener('click', submit);
-btnDryRun.addEventListener('click', () => post({ type: 'toggle_dry_run' }));
+btnTeachMode.addEventListener('click', () => post({ type: 'toggle_teach_mode' }));
 btnCenter.addEventListener('click', () => {
   flushDraft();
   post({ type: 'open_control_center' });
@@ -806,14 +897,23 @@ btnCenter.addEventListener('click', () => {
 if (window.chrome && window.chrome.webview) {
   window.chrome.webview.addEventListener('message', (ev) => {
     const msg = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
-    if (!msg || msg.type !== 'palette_sync') return;
+    if (!msg) return;
+    if (msg.type === 'voice_state') {
+      isVoiceRecording = !!msg.recording;
+      btnVoice.classList.toggle('recording', isVoiceRecording);
+      input.placeholder = isVoiceRecording ? currentDict.voiceListening : currentDict.placeholder;
+      return;
+    }
+    if (msg.type !== 'palette_sync') return;
     document.documentElement.setAttribute('data-theme', msg.theme || 'light');
     const dict = I18N[msg.lang] || I18N['en-US'];
-    input.placeholder = dict.placeholder;
+    currentDict = dict;
+    input.placeholder = isVoiceRecording ? dict.voiceListening : dict.placeholder;
+    btnVoice.title = dict.voiceBtn;
     btnSend.title = dict.send;
-    lblDryRun.textContent = msg.dry_run ? dict.dryRun : dict.live;
-    btnDryRun.classList.toggle('on', !msg.dry_run);
-    btnDryRun.classList.toggle('warn', !!msg.dry_run);
+    lblTeachMode.textContent = msg.teach_mode ? dict.teach : dict.live;
+    btnTeachMode.classList.toggle('on', !msg.teach_mode);
+    btnTeachMode.classList.toggle('teach', !!msg.teach_mode);
     btnCenter.title = dict.center;
     keyDot.classList.toggle('warn', !msg.key_ready);
     const label = msg.active_model
