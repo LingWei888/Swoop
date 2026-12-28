@@ -1,8 +1,11 @@
-//! Voice capture, local VAD with pre-roll buffering, Whisper transcription,
-//! multi-language stop/correction phrase detection, and mid-turn steering.
+//! Voice capture, local VAD with pre-roll buffering, keep-alive streaming ASR,
+//! Whisper transcription, multi-language stop/correction/retraction detection,
+//! speculative mid-turn steering, and continuous-listening bystander gating.
 
 pub mod audio;
+pub mod keepalive;
 pub mod live_session;
+pub mod open_mic_gate;
 pub mod phrases;
 pub mod realtime;
 pub mod steering;
@@ -14,13 +17,27 @@ pub use audio::{
     record_pcm16_while, record_pcm16_while_streaming, record_pcm16_while_with_segments,
     stream_microphone_pcm16,
 };
+pub use keepalive::{
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_FINAL_COMMIT_TIMEOUT, DEFAULT_HEARTBEAT_INTERVAL,
+    DEFAULT_IDLE_SLEEP_TIMEOUT, DEFAULT_PRE_ROLL_MS, KeepAliveConfig, KeepAliveMetrics,
+    KeepAliveRealtimeWorker, KeepAliveState, PreRollRingBuffer,
+};
 pub use live_session::{
     LIVE_PCM_RATE, LiveSessionAdapter, LiveSessionCapabilities, LiveSessionEvent,
     LiveSessionProvider,
 };
-pub use phrases::{is_correction_phrase, is_stop_phrase, parse_confirmation};
+pub use open_mic_gate::{
+    AddressedDecision, AddressedJudge, AddressedJudgeInput, ConversationTurn,
+    DEFAULT_EXTERNAL_JUDGE_TIMEOUT, DEFAULT_MAX_CONTEXT_TURNS, DEFAULT_STANDBY_DURATION,
+    FnAddressedJudge, GateMode, GateOutcome, HybridAddressedJudge, JudgeFuture,
+    LocalRuleAddressedJudge, OpenMicGate, OpenMicGateConfig, SpeakerRole,
+};
+pub use phrases::{
+    detect_retraction_phrase, is_correction_phrase, is_retraction_phrase, is_stop_phrase,
+    parse_confirmation,
+};
 pub use realtime::{RealtimeVoiceEvent, RealtimeVoiceProtocol, RealtimeVoiceSession};
-pub use steering::{SteeringController, SteeringEvent};
+pub use steering::{ActionReversibility, SteeringController, SteeringEvent, UtterancePhase};
 pub use transcriber::{
     SystemSpeechRecognizer, SystemSpeechStatus, UniversalTranscriber, VoiceProbeReport,
     VoiceProtocol, WhisperTranscriber, probe_voice_provider, system_speech_status,

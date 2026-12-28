@@ -13,9 +13,16 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-const OPENAI_RATE: u32 = 24_000;
-const ALIBABA_RATE: u32 = 16_000;
+pub(crate) const OPENAI_RATE: u32 = 24_000;
+pub(crate) const ALIBABA_RATE: u32 = 16_000;
 const FINAL_EVENT_TIMEOUT: Duration = Duration::from_secs(3);
+
+pub(crate) fn protocol_sample_rate(protocol: RealtimeVoiceProtocol) -> u32 {
+    match protocol {
+        RealtimeVoiceProtocol::OpenAi => OPENAI_RATE,
+        RealtimeVoiceProtocol::Alibaba => ALIBABA_RATE,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RealtimeVoiceProtocol {
@@ -55,57 +62,9 @@ impl RealtimeVoiceSession {
         language: Option<&str>,
         protocol: RealtimeVoiceProtocol,
     ) -> Result<Self> {
-        let url = realtime_url(base_url, model, protocol)?;
-        let mut request = url
-            .into_client_request()
-            .context("build realtime ASR request")?;
-        let bearer = HeaderValue::from_str(&format!("Bearer {}", api_key.trim()))
-            .context("invalid realtime ASR API key")?;
-        request.headers_mut().insert(AUTHORIZATION, bearer);
-        if protocol == RealtimeVoiceProtocol::Alibaba {
-            request
-                .headers_mut()
-                .insert("OpenAI-Beta", HeaderValue::from_static("realtime=v1"));
-        }
-        let (mut socket, _) = connect_async(request)
-            .await
-            .context("connect realtime ASR WebSocket")?;
-        let session_update = match protocol {
-            RealtimeVoiceProtocol::OpenAi => {
-                let mut transcription = json!({"model": model});
-                if let Some(language) = language.filter(|s| !s.trim().is_empty()) {
-                    transcription["language"] = json!(language);
-                }
-                json!({
-                    "type": "session.update",
-                    "session": {
-                        "type": "transcription",
-                        "audio": {"input": {
-                            "format": {"type": "audio/pcm", "rate": OPENAI_RATE},
-                            "transcription": transcription,
-                            "turn_detection": null
-                        }}
-                    }
-                })
-            }
-            RealtimeVoiceProtocol::Alibaba => json!({
-                "type": "session.update",
-                "session": {
-                    "modalities": ["text"],
-                    "input_audio_format": "pcm",
-                    "sample_rate": ALIBABA_RATE,
-                    "turn_detection": null
-                }
-            }),
-        };
-        send_json(&mut socket, session_update).await?;
-        Ok(Self {
-            socket,
-            rate: match protocol {
-                RealtimeVoiceProtocol::OpenAi => OPENAI_RATE,
-                RealtimeVoiceProtocol::Alibaba => ALIBABA_RATE,
-            },
-        })
+        let (socket, rate) =
+            connect_realtime_socket(base_url, api_key, model, language, protocol).await?;
+        Ok(Self { socket, rate })
     }
 
     /// Runs until the capture sender closes. Partial events are forwarded while speaking, then a
@@ -174,7 +133,65 @@ impl RealtimeVoiceSession {
     }
 }
 
-fn realtime_url(base_url: &str, model: &str, protocol: RealtimeVoiceProtocol) -> Result<String> {
+pub(crate) async fn connect_realtime_socket(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    language: Option<&str>,
+    protocol: RealtimeVoiceProtocol,
+) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, u32)> {
+    let url = realtime_url(base_url, model, protocol)?;
+    let mut request = url
+        .into_client_request()
+        .context("build realtime ASR request")?;
+    let bearer = HeaderValue::from_str(&format!("Bearer {}", api_key.trim()))
+        .context("invalid realtime ASR API key")?;
+    request.headers_mut().insert(AUTHORIZATION, bearer);
+    if protocol == RealtimeVoiceProtocol::Alibaba {
+        request
+            .headers_mut()
+            .insert("OpenAI-Beta", HeaderValue::from_static("realtime=v1"));
+    }
+    let (mut socket, _) = connect_async(request)
+        .await
+        .context("connect realtime ASR WebSocket")?;
+    let session_update = match protocol {
+        RealtimeVoiceProtocol::OpenAi => {
+            let mut transcription = json!({"model": model});
+            if let Some(language) = language.filter(|s| !s.trim().is_empty()) {
+                transcription["language"] = json!(language);
+            }
+            json!({
+                "type": "session.update",
+                "session": {
+                    "type": "transcription",
+                    "audio": {"input": {
+                        "format": {"type": "audio/pcm", "rate": OPENAI_RATE},
+                        "transcription": transcription,
+                        "turn_detection": null
+                    }}
+                }
+            })
+        }
+        RealtimeVoiceProtocol::Alibaba => json!({
+            "type": "session.update",
+            "session": {
+                "modalities": ["text"],
+                "input_audio_format": "pcm",
+                "sample_rate": ALIBABA_RATE,
+                "turn_detection": null
+            }
+        }),
+    };
+    send_json(&mut socket, session_update).await?;
+    Ok((socket, protocol_sample_rate(protocol)))
+}
+
+pub(crate) fn realtime_url(
+    base_url: &str,
+    model: &str,
+    protocol: RealtimeVoiceProtocol,
+) -> Result<String> {
     let base = base_url.trim().trim_end_matches('/');
     let model = model.trim().replace(' ', "%20");
     match protocol {
@@ -211,7 +228,9 @@ fn realtime_url(base_url: &str, model: &str, protocol: RealtimeVoiceProtocol) ->
             if authority.is_empty() {
                 return Err(anyhow!("realtime ASR address has no host"));
             }
-            if base.starts_with("wss://") && base.contains("/api-ws/v1/realtime") {
+            if (base.starts_with("wss://") || base.starts_with("ws://"))
+                && base.contains("/api-ws/v1/realtime")
+            {
                 let (path, query) = base.split_once('?').unwrap_or((base, ""));
                 let query = if query.is_empty() {
                     format!("model={model}")
@@ -219,6 +238,8 @@ fn realtime_url(base_url: &str, model: &str, protocol: RealtimeVoiceProtocol) ->
                     query.to_string()
                 };
                 Ok(format!("{path}?{query}"))
+            } else if base.starts_with("ws://") || base.starts_with("http://") {
+                Ok(format!("ws://{authority}/api-ws/v1/realtime?model={model}"))
             } else {
                 Ok(format!(
                     "wss://{authority}/api-ws/v1/realtime?model={model}"
@@ -228,7 +249,7 @@ fn realtime_url(base_url: &str, model: &str, protocol: RealtimeVoiceProtocol) ->
     }
 }
 
-async fn send_json(
+pub(crate) async fn send_json(
     socket: &mut WebSocketStream<MaybeTlsStream<TcpStream>>,
     value: Value,
 ) -> Result<()> {
@@ -238,7 +259,7 @@ async fn send_json(
         .context("send realtime ASR event")
 }
 
-fn message_json(message: Message) -> Option<Value> {
+pub(crate) fn message_json(message: Message) -> Option<Value> {
     match message {
         Message::Text(text) => serde_json::from_str(&text).ok(),
         Message::Binary(bytes) => serde_json::from_slice(&bytes).ok(),
@@ -247,7 +268,10 @@ fn message_json(message: Message) -> Option<Value> {
     }
 }
 
-fn parse_transcription_event(event: &Value, transcript: &mut String) -> Option<RealtimeVoiceEvent> {
+pub(crate) fn parse_transcription_event(
+    event: &Value,
+    transcript: &mut String,
+) -> Option<RealtimeVoiceEvent> {
     match event["type"].as_str()? {
         "conversation.item.input_audio_transcription.delta" => {
             transcript.push_str(event["delta"].as_str().unwrap_or_default());
@@ -286,7 +310,7 @@ fn parse_transcription_event(event: &Value, transcript: &mut String) -> Option<R
     }
 }
 
-fn resample_pcm16(input: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
+pub(crate) fn resample_pcm16(input: &[i16], from_rate: u32, to_rate: u32) -> Vec<i16> {
     if input.is_empty() || from_rate == to_rate {
         return input.to_vec();
     }
