@@ -625,6 +625,7 @@ impl OpenAiOperatorModel {
                 tools: tools.clone(),
                 task_instruction: request.instruction.clone(),
                 step_index: request.step_index,
+                history_len: request.history.len(),
                 full_input: input.clone(),
                 latest_turn_outcome: request.history.last().map(|t| t.outcome.clone()),
                 latest_turn_call_id: request.history.last().and_then(|t| t.call_id.clone()),

@@ -92,6 +92,7 @@ pub(crate) struct WsTurnPayload {
     pub tools: Vec<Value>,
     pub task_instruction: String,
     pub step_index: u32,
+    pub history_len: usize,
     pub full_input: Vec<Value>,
     pub latest_turn_outcome: Option<String>,
     pub latest_turn_call_id: Option<String>,
@@ -238,6 +239,7 @@ struct LiveConnection {
     last_call_ids: Vec<String>,
     last_task_instruction: String,
     last_step_index: u32,
+    last_history_len: usize,
     last_context_fingerprint: u64,
 }
 
@@ -252,6 +254,7 @@ impl LiveConnection {
             last_call_ids: Vec::new(),
             last_task_instruction: String::new(),
             last_step_index: 0,
+            last_history_len: 0,
             last_context_fingerprint: 0,
         }
     }
@@ -266,12 +269,15 @@ impl LiveConnection {
         self.last_call_ids.clear();
         self.last_task_instruction.clear();
         self.last_step_index = 0;
+        self.last_history_len = 0;
         self.last_context_fingerprint = 0;
     }
 
     fn can_continue(&self, turn: &WsTurnPayload, fingerprint: u64) -> Option<String> {
         let prev_id = self.last_response_id.as_ref()?;
-        if turn.step_index > self.last_step_index
+        let progressed =
+            turn.step_index > self.last_step_index || turn.history_len > self.last_history_len;
+        if progressed
             && turn.task_instruction == self.last_task_instruction
             && fingerprint == self.last_context_fingerprint
             && turn.latest_turn_outcome.is_some()
@@ -294,6 +300,7 @@ impl LiveConnection {
         self.last_call_ids = call_ids;
         self.last_task_instruction = turn.task_instruction.clone();
         self.last_step_index = turn.step_index;
+        self.last_history_len = turn.history_len;
         self.last_context_fingerprint = fingerprint;
     }
 }
