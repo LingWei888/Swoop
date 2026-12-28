@@ -5,6 +5,7 @@ pub mod chatgpt_oauth;
 pub mod gemini;
 pub mod openai;
 pub mod probe;
+pub mod responses_ws;
 pub mod router;
 pub mod schema;
 
@@ -17,6 +18,9 @@ pub use chatgpt_oauth::{
 pub use gemini::GeminiOperatorModel;
 pub use openai::{OpenAiOperatorModel, OpenAiWireMode};
 pub use probe::{ProbeReport, probe_protocol, probe_provider};
+pub use responses_ws::{
+    ResponsesWsConfig, ResponsesWsSession, probe_responses_ws_handshake, responses_ws_url,
+};
 pub use router::{FailoverOperatorModel, ProviderHealth};
 pub use schema::CoordinateSpace;
 
@@ -591,59 +595,77 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut req_bytes = Vec::new();
-            let mut buf = [0u8; 4096];
-            let mut expected_total: Option<usize> = None;
-            loop {
-                let n = socket.read(&mut buf).await.unwrap_or(0);
-                if n == 0 {
+            for _ in 0..2 {
+                let Ok((mut socket, _)) = listener.accept().await else {
                     break;
+                };
+                let mut req_bytes = Vec::new();
+                let mut buf = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req_bytes.extend_from_slice(&buf[..n]);
+                    if expected_total.is_none()
+                        && let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let headers = String::from_utf8_lossy(&req_bytes[..pos]);
+                        let content_len = headers
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        expected_total = Some(pos + 4 + content_len);
+                    }
+                    if let Some(total) = expected_total
+                        && req_bytes.len() >= total
+                    {
+                        break;
+                    }
                 }
-                req_bytes.extend_from_slice(&buf[..n]);
-                if expected_total.is_none()
-                    && let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n")
-                {
-                    let headers = String::from_utf8_lossy(&req_bytes[..pos]);
-                    let content_len = headers
-                        .lines()
-                        .find_map(|line| {
-                            let (k, v) = line.split_once(':')?;
-                            k.eq_ignore_ascii_case("content-length")
-                                .then(|| v.trim().parse::<usize>().ok())
-                                .flatten()
-                        })
-                        .unwrap_or(0);
-                    expected_total = Some(pos + 4 + content_len);
+                let raw = String::from_utf8_lossy(&req_bytes).to_string();
+                // Reject WebSocket GET upgrade so OpenAiOperatorModel seamlessly falls back to HTTP SSE.
+                if raw.starts_with("GET ") {
+                    let body = r#"{"error":"websocket unsupported"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 405 Method Not Allowed\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                    continue;
                 }
-                if let Some(total) = expected_total
-                    && req_bytes.len() >= total
-                {
-                    break;
+                if let Ok(mut g) = captured_for_srv.lock() {
+                    *g = raw;
                 }
+                let sse = concat!(
+                    "event: response.output_item.added\n",
+                    "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"call_id\":\"call_1\",\"type\":\"function_call\",\"name\":\"click\",\"arguments\":\"\"}}\n\n",
+                    "event: response.function_call_arguments.delta\n",
+                    "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"x\\\":960,\\\"y\\\":540,\"}\n\n",
+                    "event: response.function_call_arguments.delta\n",
+                    "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"\\\"button\\\":\\\"left\\\"}\"}\n\n",
+                    "event: response.function_call_arguments.done\n",
+                    "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"arguments\":\"{\\\"x\\\":960,\\\"y\\\":540,\\\"button\\\":\\\"left\\\"}\"}\n\n",
+                    "event: response.completed\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_1\",\"name\":\"click\",\"arguments\":\"{\\\"x\\\":960,\\\"y\\\":540,\\\"button\\\":\\\"left\\\"}\"}]}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+                break;
             }
-            if let Ok(mut g) = captured_for_srv.lock() {
-                *g = String::from_utf8_lossy(&req_bytes).to_string();
-            }
-            let sse = concat!(
-                "event: response.output_item.added\n",
-                "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"call_id\":\"call_1\",\"type\":\"function_call\",\"name\":\"click\",\"arguments\":\"\"}}\n\n",
-                "event: response.function_call_arguments.delta\n",
-                "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"x\\\":960,\\\"y\\\":540,\"}\n\n",
-                "event: response.function_call_arguments.delta\n",
-                "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"\\\"button\\\":\\\"left\\\"}\"}\n\n",
-                "event: response.function_call_arguments.done\n",
-                "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"arguments\":\"{\\\"x\\\":960,\\\"y\\\":540,\\\"button\\\":\\\"left\\\"}\"}\n\n",
-                "event: response.completed\n",
-                "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_1\",\"name\":\"click\",\"arguments\":\"{\\\"x\\\":960,\\\"y\\\":540,\\\"button\\\":\\\"left\\\"}\"}]}}\n\n"
-            );
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                sse.len(),
-                sse
-            );
-            let _ = socket.write_all(resp.as_bytes()).await;
-            let _ = socket.shutdown().await;
         });
 
         let aimed = Arc::new(Mutex::new(None));

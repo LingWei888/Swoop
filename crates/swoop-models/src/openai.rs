@@ -1,9 +1,15 @@
-//! OpenAI Chat Completions & Responses API operator model adapter with real SSE streaming
-//! (on BOTH `/chat/completions` and `/responses`), mid-stream early `AimHook` coordinate firing,
+//! OpenAI Chat Completions & Responses API operator model adapter with persistent WebSocket
+//! sessions on `/responses` (with transparent HTTP SSE fallback), real SSE streaming on BOTH
+//! `/chat/completions` and `/responses`, optional Fast-tier 2-way speculative racing for
+//! DeepSeek / OpenAI-compatible endpoints, mid-stream early `AimHook` coordinate firing,
 //! native structured tool-call conversation history, first-class expanded local/MCP tool schemas,
-//! crisp high-DPI vision budgeting, 2× zoom crop & miss-crosshair context, and TLS warm-up.
+//! crisp high-DPI vision budgeting, 2× zoom crop & miss-crosshair context, and connection warm-up.
 
 use crate::chatgpt_oauth::OAuthTokenManager;
+use crate::responses_ws::{
+    ResponsesEventAccumulator, ResponsesWsConfig, ResponsesWsError, ResponsesWsSession,
+    WsTurnPayload,
+};
 use crate::schema::{
     CoordinateSpace, extract_completed_act_steps, extract_early_aim_point_with_space,
     openai_chat_tools_for, openai_responses_tools_for, operator_system_prompt,
@@ -18,7 +24,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 use swoop_vision::ImageBudget;
 use tokio::sync::mpsc;
@@ -44,7 +50,7 @@ impl OpenAiAuth {
     }
 }
 
-/// Real HTTP vision-model adapter for OpenAI, OpenAI-compatible, and ChatGPT OAuth providers.
+/// Real HTTP / WebSocket vision-model adapter for OpenAI, OpenAI-compatible, and ChatGPT OAuth providers.
 pub struct OpenAiOperatorModel {
     profile: ModelProfile,
     auth: OpenAiAuth,
@@ -52,6 +58,11 @@ pub struct OpenAiOperatorModel {
     jpeg_quality: u8,
     coordinate_space: CoordinateSpace,
     client: Client,
+    ws_enabled: bool,
+    ws_session: Option<Arc<ResponsesWsSession>>,
+    fast_race_enabled: bool,
+    last_response_was_sse: Arc<AtomicBool>,
+    last_response_used_ws: Arc<AtomicBool>,
 }
 
 impl OpenAiOperatorModel {
@@ -59,6 +70,60 @@ impl OpenAiOperatorModel {
         self.coordinate_space = coordinate_space;
         self
     }
+
+    /// Enable or disable 2-way speculative racing for non-WebSocket DeepSeek / OpenAI-compatible
+    /// endpoints. Defaults to enabled when `profile.tier == SpeedTier::Fast`.
+    pub fn with_fast_race(mut self, enabled: bool) -> Self {
+        self.fast_race_enabled = enabled;
+        self
+    }
+
+    /// Whether speculative racing is configured on this adapter.
+    pub fn fast_race_enabled(&self) -> bool {
+        self.fast_race_enabled
+    }
+
+    /// Enable or disable priority persistent WebSocket transport on `OpenAiWireMode::Responses`.
+    /// Defaults to enabled for `OpenAiWireMode::Responses` (with automatic HTTP SSE fallback).
+    pub fn with_websocket(mut self, enabled: bool) -> Self {
+        self.ws_enabled = enabled && self.wire_mode == OpenAiWireMode::Responses;
+        if self.ws_enabled && self.ws_session.is_none() {
+            self.ws_session = Some(Arc::new(ResponsesWsSession::new(
+                self.profile.base_url.clone(),
+                ResponsesWsConfig::default(),
+            )));
+        }
+        self
+    }
+
+    /// Customize persistent WebSocket lifecycle timings (idle rotation, ping interval, timeouts).
+    pub fn with_ws_config(mut self, config: ResponsesWsConfig) -> Self {
+        if self.wire_mode == OpenAiWireMode::Responses {
+            self.ws_session = Some(Arc::new(ResponsesWsSession::new(
+                self.profile.base_url.clone(),
+                config,
+            )));
+        }
+        self
+    }
+
+    pub(crate) fn last_response_was_sse(&self) -> bool {
+        self.last_response_was_sse.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn last_response_used_ws(&self) -> bool {
+        self.last_response_used_ws.load(Ordering::SeqCst)
+    }
+
+    fn should_race_chat_completions(&self) -> bool {
+        self.fast_race_enabled
+            && self.wire_mode == OpenAiWireMode::ChatCompletions
+            && matches!(
+                self.profile.provider,
+                ProviderKind::DeepSeek | ProviderKind::OpenAiCompatible
+            )
+    }
+
     pub fn new(
         profile: ModelProfile,
         api_key: impl Into<String>,
@@ -99,6 +164,14 @@ impl OpenAiOperatorModel {
             .tcp_keepalive(Duration::from_secs(20))
             .build()
             .context("build HTTP client for OpenAI adapter")?;
+        let ws_enabled = wire_mode == OpenAiWireMode::Responses;
+        let ws_session = ws_enabled.then(|| {
+            Arc::new(ResponsesWsSession::new(
+                profile.base_url.clone(),
+                ResponsesWsConfig::default(),
+            ))
+        });
+        let fast_race_enabled = profile.tier == SpeedTier::Fast;
         Ok(Self {
             profile,
             auth,
@@ -106,6 +179,11 @@ impl OpenAiOperatorModel {
             jpeg_quality,
             coordinate_space: CoordinateSpace::Pixel,
             client,
+            ws_enabled,
+            ws_session,
+            fast_race_enabled,
+            last_response_was_sse: Arc::new(AtomicBool::new(false)),
+            last_response_used_ws: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -253,85 +331,178 @@ impl OpenAiOperatorModel {
         });
 
         let url = self.endpoint("/chat/completions");
-        let emitted_counter = Arc::new(AtomicUsize::new(0));
-        let payload = self
-            .post_chat_stream_or_json(
-                &url,
-                &body,
-                img_w,
-                img_h,
-                request.on_aim.clone(),
-                stream_tx.clone(),
-                emitted_counter.clone(),
-            )
-            .await?;
-
-        if let Some(reason) = payload
-            .pointer("/choices/0/finish_reason")
-            .and_then(Value::as_str)
-            && !matches!(reason, "stop" | "tool_calls")
-        {
-            bail!("Incomplete chat response ({reason})");
-        }
-        let message = payload
-            .pointer("/choices/0/message")
-            .context("OpenAI response missing choices[0].message")?;
-        if message
-            .get("refusal")
-            .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
-        {
-            bail!("Model declined this request");
-        }
-        let thought = message
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-
-        let mut actions = Vec::new();
-        if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
-            for call in calls {
-                let name = call
-                    .pointer("/function/name")
-                    .and_then(Value::as_str)
-                    .context("tool call missing function.name")?;
-                let raw_args = call
-                    .pointer("/function/arguments")
-                    .and_then(Value::as_str)
-                    .unwrap_or("{}");
-                let args: Value = serde_json::from_str(raw_args)
-                    .with_context(|| format!("invalid JSON arguments for {name}"))?;
-                actions.extend(parse_tool_call_with_space(
-                    name,
-                    &args,
+        if self.should_race_chat_completions() {
+            return self
+                .plan_chat_completions_raced(
+                    &url,
+                    &body,
                     img_w,
                     img_h,
-                    self.coordinate_space,
-                )?);
+                    request.on_aim.clone(),
+                    stream_tx,
+                )
+                .await;
+        }
+
+        let (resp, was_sse) = execute_chat_completions_leg(
+            self.client.clone(),
+            self.auth.clone(),
+            url,
+            body,
+            img_w,
+            img_h,
+            self.coordinate_space,
+            request.on_aim.clone(),
+            stream_tx,
+        )
+        .await?;
+        self.last_response_used_ws.store(false, Ordering::SeqCst);
+        self.last_response_was_sse.store(was_sse, Ordering::SeqCst);
+        Ok(resp)
+    }
+
+    async fn plan_chat_completions_raced(
+        &self,
+        url: &str,
+        body: &Value,
+        img_w: u32,
+        img_h: u32,
+        on_aim: Option<AimHook>,
+        stream_tx: Option<mpsc::UnboundedSender<PlanStreamEvent>>,
+    ) -> Result<PlanResponse> {
+        // Ensure early AimHook fires at most once across both speculative legs.
+        let shared_aim = on_aim.map(|hook| {
+            let fired = Arc::new(AtomicBool::new(false));
+            AimHook(Arc::new(move |pt| {
+                if !fired.swap(true, Ordering::SeqCst) {
+                    (hook.0)(pt);
+                }
+            }))
+        });
+
+        let (leg0_tx, mut leg0_rx) = mpsc::unbounded_channel();
+        let (leg1_tx, mut leg1_rx) = mpsc::unbounded_channel();
+
+        let leg0 = tokio::spawn(execute_chat_completions_leg(
+            self.client.clone(),
+            self.auth.clone(),
+            url.to_string(),
+            body.clone(),
+            img_w,
+            img_h,
+            self.coordinate_space,
+            shared_aim.clone(),
+            Some(leg0_tx),
+        ));
+        let leg1 = tokio::spawn(execute_chat_completions_leg(
+            self.client.clone(),
+            self.auth.clone(),
+            url.to_string(),
+            body.clone(),
+            img_w,
+            img_h,
+            self.coordinate_space,
+            shared_aim,
+            Some(leg1_tx),
+        ));
+
+        let mut leg0_guard = AbortOnDrop::new(leg0);
+        let mut leg1_guard = AbortOnDrop::new(leg1);
+        let mut leg0_alive = true;
+        let mut leg1_alive = true;
+        let mut first_err: Option<anyhow::Error> = None;
+
+        // Race both read-only planning legs: the first leg that emits a complete, validated
+        // tool-call action wins immediately and aborts the slower leg.
+        let (winner_idx, first_action) = loop {
+            if !leg0_alive && !leg1_alive {
+                return Err(first_err.unwrap_or_else(|| {
+                    anyhow::anyhow!("Both speculative Fast-tier planning legs failed")
+                }));
             }
-        }
-
-        if actions.is_empty() {
-            bail!("模型未返回有效工具调用，无法确认任务结果。请检查模型的工具调用能力。");
-        }
-
-        let estimated_cost_usd = estimate_openai_cost(&payload);
-        if let Some(tx) = stream_tx {
-            let already = emitted_counter.load(Ordering::SeqCst);
-            for action in actions.iter().skip(already) {
-                let _ = tx.send(PlanStreamEvent::Action(action.clone()));
+            tokio::select! {
+                ev = leg0_rx.recv(), if leg0_alive => {
+                    match ev {
+                        Some(PlanStreamEvent::Action(action)) => break (0usize, action),
+                        Some(PlanStreamEvent::Completed { .. }) => {}
+                        None => {
+                            leg0_alive = false;
+                            if let Some(handle) = leg0_guard.take() {
+                                match handle.await {
+                                    Ok(Err(err)) => {
+                                        first_err.get_or_insert(err);
+                                    }
+                                    Err(join_err) => {
+                                        first_err.get_or_insert(anyhow::anyhow!(
+                                            "speculative leg 0 panicked: {join_err}"
+                                        ));
+                                    }
+                                    Ok(Ok(_)) => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                ev = leg1_rx.recv(), if leg1_alive => {
+                    match ev {
+                        Some(PlanStreamEvent::Action(action)) => break (1usize, action),
+                        Some(PlanStreamEvent::Completed { .. }) => {}
+                        None => {
+                            leg1_alive = false;
+                            if let Some(handle) = leg1_guard.take() {
+                                match handle.await {
+                                    Ok(Err(err)) => {
+                                        first_err.get_or_insert(err);
+                                    }
+                                    Err(join_err) => {
+                                        first_err.get_or_insert(anyhow::anyhow!(
+                                            "speculative leg 1 panicked: {join_err}"
+                                        ));
+                                    }
+                                    Ok(Ok(_)) => {}
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            let _ = tx.send(PlanStreamEvent::Completed {
-                thought: thought.clone(),
-                estimated_cost_usd,
-            });
+        };
+
+        // Immediately cancel the losing leg so its HTTP connection is dropped without delay.
+        let (winner_handle, mut winner_rx) = if winner_idx == 0 {
+            leg1_guard.abort_now();
+            drop(leg1_rx);
+            (leg0_guard.take(), leg0_rx)
+        } else {
+            leg0_guard.abort_now();
+            drop(leg0_rx);
+            (leg1_guard.take(), leg1_rx)
+        };
+
+        tracing::debug!(
+            winner = winner_idx,
+            provider = ?self.profile.provider,
+            model = %self.profile.model_id,
+            "Fast-tier speculative race won on first valid tool call; aborted slower leg"
+        );
+
+        if let Some(tx) = &stream_tx {
+            let _ = tx.send(PlanStreamEvent::Action(first_action));
+            while let Some(ev) = winner_rx.recv().await {
+                if tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        } else {
+            // Drain winner's event channel while it completes.
+            while winner_rx.recv().await.is_some() {}
         }
 
-        Ok(PlanResponse {
-            thought,
-            actions,
-            estimated_cost_usd,
-        })
+        let handle = winner_handle.context("winning speculative leg handle missing")?;
+        let (resp, was_sse) = handle.await.context("join winning speculative leg")??;
+        self.last_response_used_ws.store(false, Ordering::SeqCst);
+        self.last_response_was_sse.store(was_sse, Ordering::SeqCst);
+        Ok(resp)
     }
 
     async fn plan_responses(
@@ -346,6 +517,7 @@ impl OpenAiOperatorModel {
             format_user_context_with_space(request, img_w, img_h, self.coordinate_space);
         let sys_prompt =
             operator_system_prompt(self.coordinate_space, !request.tool_descriptors.is_empty());
+        let tools = openai_responses_tools_for(&request.tool_descriptors, self.coordinate_space);
 
         // Build native Responses API structured `function_call` + `function_call_output` history
         // without emitting consecutive `role: "user"` messages.
@@ -423,6 +595,8 @@ impl OpenAiOperatorModel {
                 "detail": "high"
             }));
         }
+
+        let latest_user_message = json!({ "role": "user", "content": user_content.clone() });
         if input
             .last()
             .and_then(|m| m.get("role"))
@@ -435,32 +609,89 @@ impl OpenAiOperatorModel {
         {
             arr.extend(user_content);
         } else {
-            input.push(json!({ "role": "user", "content": user_content }));
+            input.push(latest_user_message.clone());
         }
 
-        let body = json!({
-            "model": self.profile.model_id,
-            "instructions": sys_prompt,
-            "store": false,
-            "input": input,
-            "tools": openai_responses_tools_for(&request.tool_descriptors, self.coordinate_space),
-            "tool_choice": "required",
-            "stream": true
-        });
-
-        let url = self.endpoint("/responses");
         let emitted_counter = Arc::new(AtomicUsize::new(0));
-        let payload = self
-            .post_responses_stream_or_json(
-                &url,
-                &body,
-                img_w,
-                img_h,
-                request.on_aim.clone(),
-                stream_tx.clone(),
-                emitted_counter.clone(),
-            )
-            .await?;
+        let mut payload_from_ws: Option<Value> = None;
+
+        if self.ws_enabled
+            && let Some(ws) = &self.ws_session
+        {
+            let token = self.auth.bearer_token(&self.client).await?;
+            let ws_turn = WsTurnPayload {
+                model: self.profile.model_id.clone(),
+                instructions: sys_prompt.clone(),
+                tools: tools.clone(),
+                task_instruction: request.instruction.clone(),
+                step_index: request.step_index,
+                full_input: input.clone(),
+                latest_turn_outcome: request.history.last().map(|t| t.outcome.clone()),
+                latest_turn_call_id: request.history.last().and_then(|t| t.call_id.clone()),
+                latest_user_message,
+            };
+            match ws
+                .execute(
+                    token,
+                    ws_turn,
+                    img_w,
+                    img_h,
+                    self.coordinate_space,
+                    request.on_aim.clone(),
+                    stream_tx.clone(),
+                    emitted_counter.clone(),
+                )
+                .await
+            {
+                Ok(payload) => {
+                    self.last_response_used_ws.store(true, Ordering::SeqCst);
+                    self.last_response_was_sse.store(false, Ordering::SeqCst);
+                    payload_from_ws = Some(payload);
+                }
+                Err(ResponsesWsError::FallbackToSse(err)) => {
+                    tracing::warn!(
+                        base_url = %self.profile.base_url,
+                        error = %err,
+                        "OpenAI Responses WebSocket unavailable; seamlessly falling back to HTTP SSE"
+                    );
+                }
+                Err(ResponsesWsError::Cancelled) => {
+                    bail!("OpenAI Responses WebSocket request cancelled");
+                }
+                Err(ResponsesWsError::Fatal(err)) => {
+                    return Err(err);
+                }
+            }
+        }
+
+        let payload = if let Some(payload) = payload_from_ws {
+            payload
+        } else {
+            let body = json!({
+                "model": self.profile.model_id,
+                "instructions": sys_prompt,
+                "store": false,
+                "input": input,
+                "tools": tools,
+                "tool_choice": "required",
+                "stream": true
+            });
+            let url = self.endpoint("/responses");
+            let (payload, was_sse) = self
+                .post_responses_stream_or_json(
+                    &url,
+                    &body,
+                    img_w,
+                    img_h,
+                    request.on_aim.clone(),
+                    stream_tx.clone(),
+                    emitted_counter.clone(),
+                )
+                .await?;
+            self.last_response_used_ws.store(false, Ordering::SeqCst);
+            self.last_response_was_sse.store(was_sse, Ordering::SeqCst);
+            payload
+        };
 
         require_completed(&payload)?;
         let mut thought_parts = Vec::new();
@@ -526,128 +757,6 @@ impl OpenAiOperatorModel {
         })
     }
 
-    /// Send a `/chat/completions` request with SSE streaming enabled, transparently handling
-    /// both `text/event-stream` incremental tool-call deltas and standard `application/json`
-    /// responses, firing `on_aim` and emitting completed actions mid-stream as soon as they close.
-    #[allow(clippy::too_many_arguments)]
-    async fn post_chat_stream_or_json(
-        &self,
-        url: &str,
-        body: &Value,
-        img_w: u32,
-        img_h: u32,
-        on_aim: Option<AimHook>,
-        stream_tx: Option<mpsc::UnboundedSender<PlanStreamEvent>>,
-        emitted_counter: Arc<AtomicUsize>,
-    ) -> Result<Value> {
-        let mut last_err: Option<anyhow::Error> = None;
-        let mut request_body = body.clone();
-        for attempt in 0..3u32 {
-            if attempt > 0 {
-                let backoff = Duration::from_millis(450 * u64::from(attempt));
-                tracing::warn!(attempt, url = %url, "retrying OpenAI streaming chat request");
-                tokio::time::sleep(backoff).await;
-            }
-            let bearer = self.auth.bearer_token(&self.client).await?;
-            let resp = match self
-                .client
-                .post(url)
-                .bearer_auth(&bearer)
-                .header(
-                    reqwest::header::ACCEPT,
-                    "text/event-stream, application/json",
-                )
-                .json(&request_body)
-                .send()
-                .await
-            {
-                Ok(r) => r,
-                Err(err) => {
-                    let retryable = err.is_connect() || err.is_timeout() || err.is_request();
-                    let wrapped = anyhow::Error::new(err).context(format!("POST {url}"));
-                    if retryable && attempt < 2 {
-                        last_err = Some(wrapped);
-                        continue;
-                    }
-                    return Err(wrapped);
-                }
-            };
-            let status = resp.status();
-            let content_type = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-
-            if !status.is_success() {
-                let raw = resp.text().await.unwrap_or_default();
-                if status.as_u16() == 400
-                    && request_body.get("stream") == Some(&Value::Bool(true))
-                    && raw.to_ascii_lowercase().contains("stream")
-                {
-                    request_body["stream"] = Value::Bool(false);
-                    continue;
-                }
-                if (status.is_server_error() || status.as_u16() == 429) && attempt < 2 {
-                    let preview: String = raw.chars().take(200).collect();
-                    last_err = Some(anyhow::anyhow!("HTTP {status} from {url}: {preview}"));
-                    continue;
-                }
-                let preview: String = raw.chars().take(300).collect();
-                bail!("OpenAI API error ({status}): {preview}");
-            }
-
-            if content_type.contains("text/event-stream") {
-                match consume_openai_chat_sse(
-                    resp,
-                    img_w,
-                    img_h,
-                    self.coordinate_space,
-                    on_aim.clone(),
-                    stream_tx.clone(),
-                    emitted_counter.clone(),
-                )
-                .await
-                {
-                    Ok(assembled) => return Ok(assembled),
-                    Err(err) if attempt < 2 && emitted_counter.load(Ordering::SeqCst) == 0 => {
-                        last_err = Some(err);
-                        continue;
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-
-            let raw = match resp.text().await {
-                Ok(t) => t,
-                Err(err) => {
-                    let wrapped = anyhow::Error::new(err).context(format!("read response {url}"));
-                    if attempt < 2 {
-                        last_err = Some(wrapped);
-                        continue;
-                    }
-                    return Err(wrapped);
-                }
-            };
-            if raw.trim_start().starts_with("data:") {
-                return parse_openai_sse_buffer(
-                    &raw,
-                    img_w,
-                    img_h,
-                    self.coordinate_space,
-                    on_aim.as_ref(),
-                    stream_tx,
-                    emitted_counter,
-                );
-            }
-            let parsed: Value =
-                serde_json::from_str(&raw).with_context(|| format!("decode JSON from {url}"))?;
-            return Ok(parsed);
-        }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("POST {url} failed after retries")))
-    }
-
     /// Send a `/responses` request with SSE streaming enabled, transparently handling both
     /// Responses SSE events and standard `application/json` payloads, firing `on_aim` and
     /// emitting completed actions mid-stream.
@@ -661,7 +770,7 @@ impl OpenAiOperatorModel {
         on_aim: Option<AimHook>,
         stream_tx: Option<mpsc::UnboundedSender<PlanStreamEvent>>,
         emitted_counter: Arc<AtomicUsize>,
-    ) -> Result<Value> {
+    ) -> Result<(Value, bool)> {
         let mut last_err: Option<anyhow::Error> = None;
         let mut request_body = body.clone();
         for attempt in 0..3u32 {
@@ -732,7 +841,7 @@ impl OpenAiOperatorModel {
                 )
                 .await
                 {
-                    Ok(assembled) => return Ok(assembled),
+                    Ok(assembled) => return Ok((assembled, true)),
                     Err(err) if attempt < 2 && emitted_counter.load(Ordering::SeqCst) == 0 => {
                         last_err = Some(err);
                         continue;
@@ -753,7 +862,7 @@ impl OpenAiOperatorModel {
                 }
             };
             if raw.trim_start().starts_with("event:") || raw.trim_start().starts_with("data:") {
-                return parse_openai_responses_sse_buffer(
+                let assembled = parse_openai_responses_sse_buffer(
                     &raw,
                     img_w,
                     img_h,
@@ -761,14 +870,262 @@ impl OpenAiOperatorModel {
                     on_aim.as_ref(),
                     stream_tx,
                     emitted_counter,
-                );
+                )?;
+                return Ok((assembled, true));
             }
             let parsed: Value =
                 serde_json::from_str(&raw).with_context(|| format!("decode JSON from {url}"))?;
-            return Ok(parsed);
+            return Ok((parsed, false));
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("POST {url} failed after retries")))
     }
+}
+
+struct AbortOnDrop<T> {
+    handle: Option<tokio::task::JoinHandle<T>>,
+}
+
+impl<T> AbortOnDrop<T> {
+    fn new(handle: tokio::task::JoinHandle<T>) -> Self {
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    fn take(&mut self) -> Option<tokio::task::JoinHandle<T>> {
+        self.handle.take()
+    }
+
+    fn abort_now(&mut self) {
+        if let Some(h) = self.handle.take() {
+            h.abort();
+        }
+    }
+}
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.abort_now();
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_chat_completions_leg(
+    client: Client,
+    auth: OpenAiAuth,
+    url: String,
+    body: Value,
+    img_w: u32,
+    img_h: u32,
+    coordinate_space: CoordinateSpace,
+    on_aim: Option<AimHook>,
+    stream_tx: Option<mpsc::UnboundedSender<PlanStreamEvent>>,
+) -> Result<(PlanResponse, bool)> {
+    let emitted_counter = Arc::new(AtomicUsize::new(0));
+    let (payload, was_sse) = post_chat_stream_or_json_with(
+        &client,
+        &auth,
+        &url,
+        &body,
+        img_w,
+        img_h,
+        coordinate_space,
+        on_aim,
+        stream_tx.clone(),
+        emitted_counter.clone(),
+    )
+    .await?;
+
+    if let Some(reason) = payload
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        && !matches!(reason, "stop" | "tool_calls")
+    {
+        bail!("Incomplete chat response ({reason})");
+    }
+    let message = payload
+        .pointer("/choices/0/message")
+        .context("OpenAI response missing choices[0].message")?;
+    if message
+        .get("refusal")
+        .is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+    {
+        bail!("Model declined this request");
+    }
+    let thought = message
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+
+    let mut actions = Vec::new();
+    if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
+        for call in calls {
+            let name = call
+                .pointer("/function/name")
+                .and_then(Value::as_str)
+                .context("tool call missing function.name")?;
+            let raw_args = call
+                .pointer("/function/arguments")
+                .and_then(Value::as_str)
+                .unwrap_or("{}");
+            let args: Value = serde_json::from_str(raw_args)
+                .with_context(|| format!("invalid JSON arguments for {name}"))?;
+            actions.extend(parse_tool_call_with_space(
+                name,
+                &args,
+                img_w,
+                img_h,
+                coordinate_space,
+            )?);
+        }
+    }
+
+    if actions.is_empty() {
+        bail!("模型未返回有效工具调用，无法确认任务结果。请检查模型的工具调用能力。");
+    }
+
+    let estimated_cost_usd = estimate_openai_cost(&payload);
+    if let Some(tx) = stream_tx {
+        let already = emitted_counter.load(Ordering::SeqCst);
+        for action in actions.iter().skip(already) {
+            let _ = tx.send(PlanStreamEvent::Action(action.clone()));
+        }
+        let _ = tx.send(PlanStreamEvent::Completed {
+            thought: thought.clone(),
+            estimated_cost_usd,
+        });
+    }
+
+    Ok((
+        PlanResponse {
+            thought,
+            actions,
+            estimated_cost_usd,
+        },
+        was_sse,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn post_chat_stream_or_json_with(
+    client: &Client,
+    auth: &OpenAiAuth,
+    url: &str,
+    body: &Value,
+    img_w: u32,
+    img_h: u32,
+    coordinate_space: CoordinateSpace,
+    on_aim: Option<AimHook>,
+    stream_tx: Option<mpsc::UnboundedSender<PlanStreamEvent>>,
+    emitted_counter: Arc<AtomicUsize>,
+) -> Result<(Value, bool)> {
+    let mut last_err: Option<anyhow::Error> = None;
+    let mut request_body = body.clone();
+    for attempt in 0..3u32 {
+        if attempt > 0 {
+            let backoff = Duration::from_millis(450 * u64::from(attempt));
+            tracing::warn!(attempt, url = %url, "retrying OpenAI streaming chat request");
+            tokio::time::sleep(backoff).await;
+        }
+        let bearer = auth.bearer_token(client).await?;
+        let resp = match client
+            .post(url)
+            .bearer_auth(&bearer)
+            .header(
+                reqwest::header::ACCEPT,
+                "text/event-stream, application/json",
+            )
+            .json(&request_body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(err) => {
+                let retryable = err.is_connect() || err.is_timeout() || err.is_request();
+                let wrapped = anyhow::Error::new(err).context(format!("POST {url}"));
+                if retryable && attempt < 2 {
+                    last_err = Some(wrapped);
+                    continue;
+                }
+                return Err(wrapped);
+            }
+        };
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if !status.is_success() {
+            let raw = resp.text().await.unwrap_or_default();
+            if status.as_u16() == 400
+                && request_body.get("stream") == Some(&Value::Bool(true))
+                && raw.to_ascii_lowercase().contains("stream")
+            {
+                request_body["stream"] = Value::Bool(false);
+                continue;
+            }
+            if (status.is_server_error() || status.as_u16() == 429) && attempt < 2 {
+                let preview: String = raw.chars().take(200).collect();
+                last_err = Some(anyhow::anyhow!("HTTP {status} from {url}: {preview}"));
+                continue;
+            }
+            let preview: String = raw.chars().take(300).collect();
+            bail!("OpenAI API error ({status}): {preview}");
+        }
+
+        if content_type.contains("text/event-stream") {
+            match consume_openai_chat_sse(
+                resp,
+                img_w,
+                img_h,
+                coordinate_space,
+                on_aim.clone(),
+                stream_tx.clone(),
+                emitted_counter.clone(),
+            )
+            .await
+            {
+                Ok(assembled) => return Ok((assembled, true)),
+                Err(err) if attempt < 2 && emitted_counter.load(Ordering::SeqCst) == 0 => {
+                    last_err = Some(err);
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+
+        let raw = match resp.text().await {
+            Ok(t) => t,
+            Err(err) => {
+                let wrapped = anyhow::Error::new(err).context(format!("read response {url}"));
+                if attempt < 2 {
+                    last_err = Some(wrapped);
+                    continue;
+                }
+                return Err(wrapped);
+            }
+        };
+        if raw.trim_start().starts_with("data:") {
+            let assembled = parse_openai_sse_buffer(
+                &raw,
+                img_w,
+                img_h,
+                coordinate_space,
+                on_aim.as_ref(),
+                stream_tx,
+                emitted_counter,
+            )?;
+            return Ok((assembled, true));
+        }
+        let parsed: Value =
+            serde_json::from_str(&raw).with_context(|| format!("decode JSON from {url}"))?;
+        return Ok((parsed, false));
+    }
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("POST {url} failed after retries")))
 }
 
 #[async_trait]
@@ -817,6 +1174,12 @@ impl OperatorModel for OpenAiOperatorModel {
 
     async fn warm(&self) {
         if let Ok(token) = self.auth.bearer_token(&self.client).await {
+            if self.ws_enabled
+                && let Some(ws) = &self.ws_session
+                && ws.warm(token.clone()).await
+            {
+                return;
+            }
             let url = self.endpoint("/models");
             let _ = tokio::time::timeout(
                 Duration::from_secs(3),
@@ -1137,6 +1500,15 @@ impl SseChatAccumulator {
                     }
                 }
             }
+            if matches!(self.finish_reason.as_deref(), Some("tool_calls" | "stop"))
+                && let Some(tx) = self.stream_tx.clone()
+            {
+                while self.next_emit_slot < self.tool_calls.len() {
+                    let slot_idx = self.next_emit_slot;
+                    self.finalize_slot(slot_idx, &tx);
+                    self.next_emit_slot += 1;
+                }
+            }
         }
         Ok(false)
     }
@@ -1197,7 +1569,7 @@ async fn consume_openai_responses_sse(
 ) -> Result<Value> {
     let mut pending = String::new();
     let mut acc =
-        SseResponsesAccumulator::new(img_w, img_h, space, on_aim, stream_tx, emitted_counter);
+        ResponsesEventAccumulator::new(img_w, img_h, space, on_aim, stream_tx, emitted_counter);
     while let Some(chunk) = resp
         .chunk()
         .await
@@ -1208,13 +1580,13 @@ async fn consume_openai_responses_sse(
         while let Some(nl) = pending.find('\n') {
             let line = pending[..nl].trim().to_string();
             pending.drain(..=nl);
-            if acc.feed_line(&line)? {
+            if acc.feed_sse_line(&line)? {
                 return Ok(acc.into_payload());
             }
         }
     }
     if !pending.trim().is_empty() {
-        let _ = acc.feed_line(pending.trim());
+        let _ = acc.feed_sse_line(pending.trim());
     }
     Ok(acc.into_payload())
 }
@@ -1228,7 +1600,7 @@ fn parse_openai_responses_sse_buffer(
     stream_tx: Option<mpsc::UnboundedSender<PlanStreamEvent>>,
     emitted_counter: Arc<AtomicUsize>,
 ) -> Result<Value> {
-    let mut acc = SseResponsesAccumulator::new(
+    let mut acc = ResponsesEventAccumulator::new(
         img_w,
         img_h,
         space,
@@ -1237,301 +1609,11 @@ fn parse_openai_responses_sse_buffer(
         emitted_counter,
     );
     for line in raw.lines() {
-        if acc.feed_line(line.trim())? {
+        if acc.feed_sse_line(line.trim())? {
             break;
         }
     }
     Ok(acc.into_payload())
-}
-
-#[derive(Default)]
-struct ResponsesCallItem {
-    item_id: String,
-    call_id: String,
-    name: String,
-    arguments: String,
-    emitted_steps: usize,
-    done: bool,
-    finalized: bool,
-}
-
-struct SseResponsesAccumulator {
-    final_response: Option<Value>,
-    calls: Vec<ResponsesCallItem>,
-    text: String,
-    status: String,
-    error: Option<Value>,
-    usage: Option<Value>,
-    img_w: u32,
-    img_h: u32,
-    space: CoordinateSpace,
-    on_aim: Option<AimHook>,
-    aim_fired: bool,
-    stream_tx: Option<mpsc::UnboundedSender<PlanStreamEvent>>,
-    emitted_counter: Arc<AtomicUsize>,
-    next_emit_slot: usize,
-}
-
-impl SseResponsesAccumulator {
-    fn new(
-        img_w: u32,
-        img_h: u32,
-        space: CoordinateSpace,
-        on_aim: Option<AimHook>,
-        stream_tx: Option<mpsc::UnboundedSender<PlanStreamEvent>>,
-        emitted_counter: Arc<AtomicUsize>,
-    ) -> Self {
-        Self {
-            final_response: None,
-            calls: Vec::new(),
-            text: String::new(),
-            status: "completed".to_string(),
-            error: None,
-            usage: None,
-            img_w,
-            img_h,
-            space,
-            on_aim,
-            aim_fired: false,
-            stream_tx,
-            emitted_counter,
-            next_emit_slot: 0,
-        }
-    }
-
-    fn maybe_fire_aim(&mut self, idx: usize) {
-        if self.aim_fired || self.on_aim.is_none() {
-            return;
-        }
-        if let Some(slot) = self.calls.get(idx)
-            && let Some(pt) = extract_early_aim_point_with_space(
-                &slot.name,
-                &slot.arguments,
-                self.img_w,
-                self.img_h,
-                self.space,
-            )
-        {
-            self.aim_fired = true;
-            if let Some(hook) = &self.on_aim {
-                (hook.0)(pt);
-            }
-        }
-    }
-
-    fn maybe_emit_ready(&mut self) {
-        let Some(tx) = self.stream_tx.clone() else {
-            return;
-        };
-        while self.next_emit_slot < self.calls.len() {
-            let idx = self.next_emit_slot;
-            if self.calls[idx].name == "act" && !self.calls[idx].finalized {
-                let steps = extract_completed_act_steps(
-                    &self.calls[idx].arguments,
-                    self.calls[idx].emitted_steps,
-                );
-                for step in steps {
-                    if let Ok(parsed) = parse_tool_call_with_space(
-                        "act",
-                        &json!({ "steps": [step] }),
-                        self.img_w,
-                        self.img_h,
-                        self.space,
-                    ) {
-                        self.calls[idx].emitted_steps += 1;
-                        for action in parsed {
-                            if tx.send(PlanStreamEvent::Action(action)).is_ok() {
-                                self.emitted_counter.fetch_add(1, Ordering::SeqCst);
-                            }
-                        }
-                    } else {
-                        break;
-                    }
-                }
-            }
-            if !self.calls[idx].done {
-                break;
-            }
-            if !self.calls[idx].finalized && !self.calls[idx].name.is_empty() {
-                let raw = if self.calls[idx].arguments.is_empty() {
-                    "{}"
-                } else {
-                    self.calls[idx].arguments.as_str()
-                };
-                if let Ok(args) = serde_json::from_str::<Value>(raw)
-                    && let Ok(actions) = parse_tool_call_with_space(
-                        &self.calls[idx].name,
-                        &args,
-                        self.img_w,
-                        self.img_h,
-                        self.space,
-                    )
-                {
-                    let skip = self.calls[idx].emitted_steps;
-                    for action in actions.into_iter().skip(skip) {
-                        if tx.send(PlanStreamEvent::Action(action)).is_ok() {
-                            self.emitted_counter.fetch_add(1, Ordering::SeqCst);
-                        }
-                    }
-                    self.calls[idx].finalized = true;
-                }
-            }
-            self.next_emit_slot += 1;
-        }
-    }
-
-    fn find_or_push_call(&mut self, item_id: &str) -> usize {
-        if !item_id.is_empty()
-            && let Some(pos) = self.calls.iter().position(|c| c.item_id == item_id)
-        {
-            return pos;
-        }
-        if !self.calls.is_empty() && item_id.is_empty() {
-            return self.calls.len() - 1;
-        }
-        self.calls.push(ResponsesCallItem {
-            item_id: item_id.to_string(),
-            ..Default::default()
-        });
-        self.calls.len() - 1
-    }
-
-    fn feed_line(&mut self, line: &str) -> Result<bool> {
-        let Some(data) = line.strip_prefix("data:") else {
-            return Ok(false);
-        };
-        let data = data.trim();
-        if data.is_empty() {
-            return Ok(false);
-        }
-        if data == "[DONE]" {
-            return Ok(true);
-        }
-        let ev: Value = serde_json::from_str(data).with_context(|| {
-            format!(
-                "decode OpenAI Responses SSE event: {}",
-                &data[..data.len().min(120)]
-            )
-        })?;
-        match ev.get("type").and_then(Value::as_str) {
-            Some("response.output_item.added") => {
-                if let Some(item) = ev.get("item")
-                    && item.get("type").and_then(Value::as_str) == Some("function_call")
-                {
-                    let item_id = item.get("id").and_then(Value::as_str).unwrap_or("");
-                    let idx = self.find_or_push_call(item_id);
-                    let slot = &mut self.calls[idx];
-                    if let Some(cid) = item.get("call_id").and_then(Value::as_str) {
-                        slot.call_id = cid.to_string();
-                    }
-                    if let Some(name) = item.get("name").and_then(Value::as_str) {
-                        slot.name = name.to_string();
-                    }
-                    if let Some(args) = item.get("arguments").and_then(Value::as_str)
-                        && !args.is_empty()
-                    {
-                        slot.arguments = args.to_string();
-                    }
-                    self.maybe_fire_aim(idx);
-                }
-            }
-            Some("response.function_call_arguments.delta") => {
-                let item_id = ev.get("item_id").and_then(Value::as_str).unwrap_or("");
-                let idx = self.find_or_push_call(item_id);
-                if let Some(delta) = ev.get("delta").and_then(Value::as_str) {
-                    self.calls[idx].arguments.push_str(delta);
-                }
-                self.maybe_fire_aim(idx);
-                self.maybe_emit_ready();
-            }
-            Some("response.function_call_arguments.done") => {
-                let item_id = ev.get("item_id").and_then(Value::as_str).unwrap_or("");
-                let idx = self.find_or_push_call(item_id);
-                if let Some(name) = ev.get("name").and_then(Value::as_str)
-                    && self.calls[idx].name.is_empty()
-                {
-                    self.calls[idx].name = name.to_string();
-                }
-                if let Some(args) = ev.get("arguments").and_then(Value::as_str) {
-                    self.calls[idx].arguments = args.to_string();
-                }
-                self.calls[idx].done = true;
-                self.maybe_fire_aim(idx);
-                self.maybe_emit_ready();
-            }
-            Some("response.output_text.delta") => {
-                if let Some(delta) = ev.get("delta").and_then(Value::as_str) {
-                    self.text.push_str(delta);
-                }
-            }
-            Some("response.completed") => {
-                if let Some(resp) = ev.get("response") {
-                    self.final_response = Some(resp.clone());
-                }
-                return Ok(true);
-            }
-            Some("response.incomplete") => {
-                self.status = "incomplete".to_string();
-                if let Some(resp) = ev.get("response") {
-                    self.final_response = Some(resp.clone());
-                }
-                return Ok(true);
-            }
-            Some("response.failed") => {
-                self.status = "failed".to_string();
-                if let Some(resp) = ev.get("response") {
-                    self.final_response = Some(resp.clone());
-                }
-                return Ok(true);
-            }
-            Some("error") => {
-                self.status = "failed".to_string();
-                self.error = Some(ev);
-                return Ok(true);
-            }
-            _ => {}
-        }
-        Ok(false)
-    }
-
-    fn into_payload(self) -> Value {
-        if let Some(resp) = self.final_response
-            && resp.get("output").and_then(Value::as_array).is_some()
-        {
-            return resp;
-        }
-        let mut output = Vec::new();
-        if !self.text.is_empty() {
-            output.push(json!({
-                "type": "message",
-                "status": "completed",
-                "content": [{ "type": "output_text", "text": self.text }]
-            }));
-        }
-        for (i, c) in self.calls.into_iter().enumerate() {
-            if c.name.is_empty() {
-                continue;
-            }
-            output.push(json!({
-                "type": "function_call",
-                "status": "completed",
-                "call_id": if c.call_id.is_empty() { format!("fc_{i}") } else { c.call_id },
-                "name": c.name,
-                "arguments": if c.arguments.is_empty() { "{}".to_string() } else { c.arguments }
-            }));
-        }
-        let mut root = json!({
-            "status": self.status,
-            "output": output
-        });
-        if let Some(err) = self.error {
-            root["error"] = err;
-        }
-        if let Some(usage) = self.usage {
-            root["usage"] = usage;
-        }
-        root
-    }
 }
 
 fn estimate_openai_cost(payload: &Value) -> f64 {
@@ -1555,4 +1637,342 @@ fn require_completed(value: &Value) -> Result<()> {
         bail!("Model response failed or incomplete, no actions executed");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+    use swoop_tools::AgentAction;
+    use swoop_vision::{DisplayInfo, FrameFormat, ScreenFrame, ScreenRect};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    fn sample_fast_request() -> PlanRequest {
+        let display = DisplayInfo {
+            id: "mock".into(),
+            name: "Primary".into(),
+            bounds: ScreenRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            scale_factor: 1.0,
+            is_primary: true,
+        };
+        PlanRequest {
+            instruction: "Click OK".into(),
+            step_index: 0,
+            frame: ScreenFrame {
+                display,
+                width: 1920,
+                height: 1080,
+                bytes: Vec::new(),
+                format: FrameFormat::Jpeg,
+            },
+            foreground_process: Some("app.exe".into()),
+            foreground_title: Some("Dialog".into()),
+            foreground_elevated: false,
+            is_admin: false,
+            high_res: false,
+            history: Vec::new(),
+            available_tools: Vec::new(),
+            tool_descriptors: Vec::new(),
+            zoom_crop: None,
+            miss_cross_hint: None,
+            working_notes: Vec::new(),
+            live_screen_context: None,
+            user_preferences: Vec::new(),
+            on_aim: None,
+        }
+    }
+
+    async fn read_http_request(socket: &mut tokio::net::TcpStream) {
+        let mut req_bytes = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut expected_total: Option<usize> = None;
+        loop {
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            req_bytes.extend_from_slice(&buf[..n]);
+            if expected_total.is_none()
+                && let Some(pos) = req_bytes.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                let headers = String::from_utf8_lossy(&req_bytes[..pos]);
+                let content_len = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (k, v) = line.split_once(':')?;
+                        k.eq_ignore_ascii_case("content-length")
+                            .then(|| v.trim().parse::<usize>().ok())
+                            .flatten()
+                    })
+                    .unwrap_or(0);
+                expected_total = Some(pos + 4 + content_len);
+            }
+            if let Some(total) = expected_total
+                && req_bytes.len() >= total
+            {
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fast_tier_speculative_race_picks_fastest_valid_tool_call_and_aborts_slower_leg() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let total_requests = Arc::new(AtomicUsize::new(0));
+        let slow_leg_closed_early = Arc::new(AtomicBool::new(false));
+        let total_srv = total_requests.clone();
+        let closed_srv = slow_leg_closed_early.clone();
+
+        tokio::spawn(async move {
+            for leg in 0..2usize {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                total_srv.fetch_add(1, Ordering::SeqCst);
+                let closed_flag = closed_srv.clone();
+                tokio::spawn(async move {
+                    read_http_request(&mut socket).await;
+                    if leg == 0 {
+                        // Slow leg: send SSE headers and wait for client abort (up to 5s).
+                        let headers = concat!(
+                            "HTTP/1.1 200 OK\r\n",
+                            "Content-Type: text/event-stream\r\n",
+                            "Transfer-Encoding: chunked\r\n",
+                            "Connection: close\r\n\r\n"
+                        );
+                        let _ = socket.write_all(headers.as_bytes()).await;
+                        let _ = socket.flush().await;
+                        let mut probe_buf = [0u8; 64];
+                        match tokio::time::timeout(
+                            Duration::from_secs(3),
+                            socket.read(&mut probe_buf),
+                        )
+                        .await
+                        {
+                            Ok(Ok(0)) | Ok(Err(_)) => {
+                                closed_flag.store(true, Ordering::SeqCst);
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        // Fast leg: respond quickly with a complete valid tool call.
+                        tokio::time::sleep(Duration::from_millis(25)).await;
+                        let sse = concat!(
+                            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_fast\",\"function\":{\"name\":\"open_app\",\"arguments\":\"{\\\"app_name\\\":\\\"Calculator\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+                            "data: [DONE]\n\n"
+                        );
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        );
+                        let _ = socket.write_all(resp.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    }
+                });
+            }
+        });
+
+        let model = OpenAiOperatorModel::new(
+            ModelProfile {
+                name: "deepseek-fast".into(),
+                provider: ProviderKind::DeepSeek,
+                base_url: format!("http://{addr}/v1"),
+                model_id: "deepseek-vl".into(),
+                tier: SpeedTier::Fast,
+            },
+            "sk-ds-fast",
+            OpenAiWireMode::ChatCompletions,
+            80,
+        )
+        .unwrap();
+
+        assert!(
+            model.fast_race_enabled(),
+            "SpeedTier::Fast should enable speculative racing by default"
+        );
+
+        let started = Instant::now();
+        let plan = model.plan(&sample_fast_request()).await.unwrap();
+        let elapsed = started.elapsed();
+
+        assert_eq!(
+            plan.actions,
+            vec![AgentAction::OpenApp {
+                app_name: "Calculator".into()
+            }]
+        );
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "winner must return immediately without waiting for slow leg ({elapsed:?})"
+        );
+        assert_eq!(
+            total_requests.load(Ordering::SeqCst),
+            2,
+            "Fast racing must dispatch 2 concurrent read-only planning requests"
+        );
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(
+            slow_leg_closed_early.load(Ordering::SeqCst),
+            "losing slow leg connection must be aborted immediately"
+        );
+    }
+
+    #[tokio::test]
+    async fn fast_tier_speculative_race_ignores_plain_text_leg_and_takes_valid_leg() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for leg in 0..2usize {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    read_http_request(&mut socket).await;
+                    let body = if leg == 0 {
+                        // Leg 0 responds first but with plain text (no valid tool call!).
+                        serde_json::json!({
+                            "choices": [{
+                                "message": { "content": "I will click now" },
+                                "finish_reason": "stop"
+                            }]
+                        })
+                        .to_string()
+                    } else {
+                        // Leg 1 responds slightly later with a valid tool call.
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        serde_json::json!({
+                            "choices": [{
+                                "message": {
+                                    "tool_calls": [{
+                                        "id": "call_ok",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "type_text",
+                                            "arguments": "{\"text\":\"won\"}"
+                                        }
+                                    }]
+                                },
+                                "finish_reason": "tool_calls"
+                            }]
+                        })
+                        .to_string()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+
+        let model = OpenAiOperatorModel::new(
+            ModelProfile {
+                name: "compat-fast".into(),
+                provider: ProviderKind::OpenAiCompatible,
+                base_url: format!("http://{addr}/v1"),
+                model_id: "fast-vl".into(),
+                tier: SpeedTier::Fast,
+            },
+            "sk-compat",
+            OpenAiWireMode::ChatCompletions,
+            80,
+        )
+        .unwrap();
+
+        let plan = model.plan(&sample_fast_request()).await.unwrap();
+        assert_eq!(
+            plan.actions,
+            vec![AgentAction::TypeText { text: "won".into() }]
+        );
+    }
+
+    #[tokio::test]
+    async fn fast_tier_speculative_race_toggle_and_standard_tier_send_single_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let count_srv = count.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                count_srv.fetch_add(1, Ordering::SeqCst);
+                read_http_request(&mut socket).await;
+                let body = serde_json::json!({
+                    "choices": [{
+                        "message": {
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "finish",
+                                    "arguments": "{\"summary\":\"single\"}"
+                                }
+                            }]
+                        },
+                        "finish_reason": "tool_calls"
+                    }]
+                })
+                .to_string();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let fast_disabled = OpenAiOperatorModel::new(
+            ModelProfile {
+                name: "ds-fast-off".into(),
+                provider: ProviderKind::DeepSeek,
+                base_url: format!("http://{addr}/v1"),
+                model_id: "deepseek-vl".into(),
+                tier: SpeedTier::Fast,
+            },
+            "sk-ds",
+            OpenAiWireMode::ChatCompletions,
+            80,
+        )
+        .unwrap()
+        .with_fast_race(false);
+        assert!(!fast_disabled.fast_race_enabled());
+        let _ = fast_disabled.plan(&sample_fast_request()).await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+
+        let standard_model = OpenAiOperatorModel::new(
+            ModelProfile {
+                name: "ds-std".into(),
+                provider: ProviderKind::DeepSeek,
+                base_url: format!("http://{addr}/v1"),
+                model_id: "deepseek-vl".into(),
+                tier: SpeedTier::Standard,
+            },
+            "sk-ds",
+            OpenAiWireMode::ChatCompletions,
+            80,
+        )
+        .unwrap();
+        assert!(!standard_model.fast_race_enabled());
+        let _ = standard_model.plan(&sample_fast_request()).await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
 }
