@@ -29,6 +29,8 @@ use swoop_vision::{
 };
 
 /// Compact summary of an interactive accessible UI control discovered via UIA/Accessibility.
+/// `center_x` and `center_y` are aligned to the active display's local physical pixel coordinate
+/// system (`0..width`, `0..height`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct UiControlInfo {
     pub name: String,
@@ -85,6 +87,52 @@ impl InputTarget {
 #[async_trait]
 pub trait PlatformBackend: Send + Sync {
     fn list_displays(&self) -> Result<Vec<DisplayInfo>>;
+
+    /// Identifier of the currently selected active display, or `None` when following the primary display.
+    fn active_display_id(&self) -> Option<String> {
+        None
+    }
+
+    /// Select the active display by `display_id`, or pass `None` to follow the primary display.
+    /// Returns the resolved [`DisplayInfo`].
+    fn set_active_display(&self, display_id: Option<&str>) -> Result<DisplayInfo> {
+        let displays = self.list_displays()?;
+        if let Some(target_id) = display_id {
+            displays
+                .into_iter()
+                .find(|d| d.id == target_id)
+                .ok_or_else(|| anyhow::anyhow!("display '{target_id}' not found"))
+        } else {
+            let fallback = displays.first().cloned();
+            displays
+                .into_iter()
+                .find(|d| d.is_primary)
+                .or(fallback)
+                .ok_or_else(|| anyhow::anyhow!("no display available"))
+        }
+    }
+
+    /// Return the currently active display, falling back to primary or the first available display.
+    fn active_display(&self) -> Result<DisplayInfo> {
+        let displays = self.list_displays()?;
+        if let Some(active_id) = self.active_display_id()
+            && let Some(found) = displays.iter().find(|d| d.id == active_id)
+        {
+            return Ok(found.clone());
+        }
+        displays
+            .iter()
+            .find(|d| d.is_primary)
+            .or_else(|| displays.first())
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no display available"))
+    }
+
+    /// Return the display currently containing the OS cursor (defaults to [`Self::active_display`]).
+    fn display_at_cursor(&self) -> Result<DisplayInfo> {
+        self.active_display()
+    }
+
     async fn capture_primary(&self) -> Result<ScreenFrame>;
     fn foreground_window(&self) -> Result<ForegroundWindow>;
     async fn execute_action(&self, action: &AgentAction, dry_run: bool) -> Result<()>;
@@ -210,9 +258,12 @@ pub fn default_platform() -> Arc<dyn PlatformBackend> {
 
 /// Offline virtual desktop backend for deterministic tests and CLI dry-run checks.
 pub struct MockPlatform {
-    displays: Vec<DisplayInfo>,
+    displays: Mutex<Vec<DisplayInfo>>,
+    active_display_id: Mutex<Option<String>>,
+    cursor_display_id: Mutex<Option<String>>,
     foreground: Mutex<ForegroundWindow>,
     visible_windows: Mutex<Vec<WindowRegion>>,
+    foreground_controls: Mutex<Vec<UiControlInfo>>,
     executed: Mutex<Vec<AgentAction>>,
     frame_override: Mutex<Option<ScreenFrame>>,
     cancelled: AtomicBool,
@@ -223,7 +274,7 @@ pub struct MockPlatform {
 impl Default for MockPlatform {
     fn default() -> Self {
         Self {
-            displays: vec![DisplayInfo {
+            displays: Mutex::new(vec![DisplayInfo {
                 id: "mock-primary".into(),
                 name: "Virtual Primary 1920x1080".into(),
                 bounds: ScreenRect {
@@ -234,13 +285,16 @@ impl Default for MockPlatform {
                 },
                 scale_factor: 1.0,
                 is_primary: true,
-            }],
+            }]),
+            active_display_id: Mutex::new(None),
+            cursor_display_id: Mutex::new(None),
             foreground: Mutex::new(ForegroundWindow {
                 process_name: Some("explorer.exe".into()),
                 title: Some("Desktop".into()),
                 is_elevated: false,
             }),
             visible_windows: Mutex::new(Vec::new()),
+            foreground_controls: Mutex::new(Vec::new()),
             executed: Mutex::new(Vec::new()),
             frame_override: Mutex::new(None),
             cancelled: AtomicBool::new(false),
@@ -251,6 +305,24 @@ impl Default for MockPlatform {
 }
 
 impl MockPlatform {
+    pub fn set_displays(&self, displays: Vec<DisplayInfo>) {
+        if let Ok(mut d) = self.displays.lock() {
+            *d = displays;
+        }
+    }
+
+    pub fn set_cursor_display_id(&self, display_id: Option<String>) {
+        if let Ok(mut c) = self.cursor_display_id.lock() {
+            *c = display_id;
+        }
+    }
+
+    pub fn set_foreground_controls(&self, controls: Vec<UiControlInfo>) {
+        if let Ok(mut c) = self.foreground_controls.lock() {
+            *c = controls;
+        }
+    }
+
     pub fn set_foreground(&self, process_name: impl Into<String>, title: impl Into<String>) {
         if let Ok(mut fg) = self.foreground.lock() {
             fg.process_name = Some(process_name.into());
@@ -287,7 +359,54 @@ impl MockPlatform {
 #[async_trait]
 impl PlatformBackend for MockPlatform {
     fn list_displays(&self) -> Result<Vec<DisplayInfo>> {
-        Ok(self.displays.clone())
+        let guard = self
+            .displays
+            .lock()
+            .map_err(|_| anyhow::anyhow!("displays mutex poisoned"))?;
+        Ok(guard.clone())
+    }
+
+    fn active_display_id(&self) -> Option<String> {
+        self.active_display_id
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    fn set_active_display(&self, display_id: Option<&str>) -> Result<DisplayInfo> {
+        let displays = self.list_displays()?;
+        let resolved = if let Some(target_id) = display_id {
+            displays
+                .into_iter()
+                .find(|d| d.id == target_id)
+                .ok_or_else(|| anyhow::anyhow!("display '{target_id}' not found"))?
+        } else {
+            let fallback = displays.first().cloned();
+            displays
+                .into_iter()
+                .find(|d| d.is_primary)
+                .or(fallback)
+                .ok_or_else(|| anyhow::anyhow!("no display available"))?
+        };
+        if let Ok(mut guard) = self.active_display_id.lock() {
+            *guard = display_id.map(|_| resolved.id.clone());
+        }
+        Ok(resolved)
+    }
+
+    fn display_at_cursor(&self) -> Result<DisplayInfo> {
+        let cursor_id = self
+            .cursor_display_id
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        if let Some(id) = cursor_id {
+            let displays = self.list_displays()?;
+            if let Some(found) = displays.into_iter().find(|d| d.id == id) {
+                return Ok(found);
+            }
+        }
+        self.active_display()
     }
 
     async fn capture_primary(&self) -> Result<ScreenFrame> {
@@ -296,7 +415,7 @@ impl PlatformBackend for MockPlatform {
         {
             return Ok(frame.clone());
         }
-        let display = self.displays[0].clone();
+        let display = self.active_display()?;
         Ok(ScreenFrame {
             width: display.bounds.width,
             height: display.bounds.height,
@@ -320,6 +439,30 @@ impl PlatformBackend for MockPlatform {
             .lock()
             .map_err(|_| anyhow::anyhow!("visible_windows mutex poisoned"))?;
         Ok(guard.clone())
+    }
+
+    fn list_foreground_controls(
+        &self,
+        max_items: usize,
+        filter: Option<&str>,
+    ) -> Vec<UiControlInfo> {
+        let filter_lower = filter
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| !s.is_empty());
+        let Ok(guard) = self.foreground_controls.lock() else {
+            return Vec::new();
+        };
+        guard
+            .iter()
+            .filter(|c| {
+                filter_lower.as_ref().is_none_or(|flt| {
+                    c.name.to_lowercase().contains(flt)
+                        || c.control_type.to_lowercase().contains(flt)
+                })
+            })
+            .take(max_items)
+            .cloned()
+            .collect()
     }
 
     async fn execute_action(&self, action: &AgentAction, _dry_run: bool) -> Result<()> {

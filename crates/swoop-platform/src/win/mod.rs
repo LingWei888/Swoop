@@ -32,12 +32,15 @@ struct CaptureControl {
     active_tasks: usize,
     idle_since: Option<Instant>,
     stop: bool,
+    reset_capturer: bool,
+    display_generation: u64,
     pending_grabs: VecDeque<oneshot::Sender<Result<ScreenFrame>>>,
 }
 
 struct CaptureShared {
     control: Mutex<CaptureControl>,
     wake: Condvar,
+    active_display_id: Mutex<Option<String>>,
     latest: Mutex<Option<CachedFrame>>,
     ring: Mutex<FrameRingBuffer>,
 }
@@ -60,9 +63,12 @@ impl WindowsPlatform {
                 active_tasks: 0,
                 idle_since: None,
                 stop: false,
+                reset_capturer: false,
+                display_generation: 0,
                 pending_grabs: VecDeque::new(),
             }),
             wake: Condvar::new(),
+            active_display_id: Mutex::new(None),
             latest: Mutex::new(None),
             ring: Mutex::new(FrameRingBuffer::default()),
         });
@@ -97,8 +103,9 @@ impl WindowsPlatform {
 fn run_capture_worker(shared: Arc<CaptureShared>) {
     let mut capturer = capture::DisplayCapturer::new();
     loop {
-        // Wait until either an on-demand grab is queued, a task is active, or stop is requested.
-        let (grab_waiters, is_active, should_reset_idle) = {
+        // Wait until either an on-demand grab is queued, a task is active, a display switch
+        // requested a capturer reset, or stop is requested.
+        let (grab_waiters, is_active, should_reset, gen_before) = {
             let Ok(mut ctrl) = shared.control.lock() else {
                 break;
             };
@@ -106,7 +113,7 @@ fn run_capture_worker(shared: Arc<CaptureShared>) {
                 if ctrl.stop {
                     return;
                 }
-                if !ctrl.pending_grabs.is_empty() || ctrl.active_tasks > 0 {
+                if !ctrl.pending_grabs.is_empty() || ctrl.active_tasks > 0 || ctrl.reset_capturer {
                     break;
                 }
                 if let Some(idle_since) = ctrl.idle_since {
@@ -134,38 +141,53 @@ fn run_capture_worker(shared: Arc<CaptureShared>) {
             }
             let waiters: Vec<_> = ctrl.pending_grabs.drain(..).collect();
             let active = ctrl.active_tasks > 0;
-            let reset_now = !active
-                && ctrl
-                    .idle_since
-                    .is_some_and(|t| t.elapsed() >= IDLE_GRACE_WINDOW);
-            (waiters, active, reset_now)
+            let reset_now = ctrl.reset_capturer
+                || (!active
+                    && ctrl
+                        .idle_since
+                        .is_some_and(|t| t.elapsed() >= IDLE_GRACE_WINDOW));
+            ctrl.reset_capturer = false;
+            let generation = ctrl.display_generation;
+            (waiters, active, reset_now, generation)
         };
 
-        if should_reset_idle {
+        if should_reset {
             capturer.reset();
         }
 
+        // If woken purely to reset the capturer after a display switch while idle, park again.
+        if grab_waiters.is_empty() && !is_active {
+            continue;
+        }
+
+        let target_id = shared.active_display_id.lock().ok().and_then(|g| g.clone());
         let grab_res = displays::list_displays().and_then(|list| {
-            let primary = list
-                .into_iter()
-                .next()
+            let active_disp = displays::resolve_active_display(&list, target_id.as_deref())
                 .context("no active display detected on Windows")?;
             // On-demand grab uses a short 16ms timeout so new repaints land immediately;
             // periodic active refresh uses non-blocking 0ms poll (zero GPU copy if static).
             let timeout = if grab_waiters.is_empty() { 0 } else { 16 };
-            capturer.capture(&primary, timeout)
+            capturer.capture(&active_disp, timeout)
         });
+
+        let same_generation = shared
+            .control
+            .lock()
+            .map(|c| c.display_generation == gen_before)
+            .unwrap_or(false);
 
         match grab_res {
             Ok(frame) => {
-                if let Ok(mut ring) = shared.ring.lock() {
-                    let _ = ring.push_frame(&frame);
-                }
-                if let Ok(mut latest) = shared.latest.lock() {
-                    *latest = Some(CachedFrame {
-                        frame: frame.clone(),
-                        captured_at: Instant::now(),
-                    });
+                if same_generation {
+                    if let Ok(mut ring) = shared.ring.lock() {
+                        let _ = ring.push_frame(&frame);
+                    }
+                    if let Ok(mut latest) = shared.latest.lock() {
+                        *latest = Some(CachedFrame {
+                            frame: frame.clone(),
+                            captured_at: Instant::now(),
+                        });
+                    }
                 }
                 for tx in grab_waiters {
                     let _ = tx.send(Ok(frame.clone()));
@@ -185,6 +207,7 @@ fn run_capture_worker(shared: Arc<CaptureShared>) {
             && let Ok(ctrl) = shared.control.lock()
             && !ctrl.stop
             && ctrl.pending_grabs.is_empty()
+            && !ctrl.reset_capturer
         {
             let _ = shared.wake.wait_timeout(ctrl, ACTIVE_CAPTURE_CADENCE);
         }
@@ -214,6 +237,55 @@ impl Default for WindowsPlatform {
 impl PlatformBackend for WindowsPlatform {
     fn list_displays(&self) -> Result<Vec<DisplayInfo>> {
         displays::list_displays()
+    }
+
+    fn active_display_id(&self) -> Option<String> {
+        self.capture_shared
+            .active_display_id
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    fn set_active_display(&self, display_id: Option<&str>) -> Result<DisplayInfo> {
+        let list = displays::list_displays()?;
+        let resolved = if let Some(target_id) = display_id {
+            list.into_iter()
+                .find(|d| d.id == target_id)
+                .ok_or_else(|| anyhow::anyhow!("display '{target_id}' not found"))?
+        } else {
+            displays::resolve_active_display(&list, None)
+                .context("no active display detected on Windows")?
+        };
+
+        if let Ok(mut guard) = self.capture_shared.active_display_id.lock() {
+            *guard = display_id.map(|_| resolved.id.clone());
+        }
+        // Clear stale frame cache & transient popup ring buffer and force background
+        // DXGI/GDI DisplayCapturer to rebind cleanly to the newly selected monitor.
+        if let Ok(mut latest) = self.capture_shared.latest.lock() {
+            *latest = None;
+        }
+        if let Ok(mut ring) = self.capture_shared.ring.lock() {
+            *ring = FrameRingBuffer::default();
+        }
+        if let Ok(mut ctrl) = self.capture_shared.control.lock() {
+            ctrl.reset_capturer = true;
+            ctrl.display_generation = ctrl.display_generation.wrapping_add(1);
+        }
+        self.capture_shared.wake.notify_all();
+        Ok(resolved)
+    }
+
+    fn active_display(&self) -> Result<DisplayInfo> {
+        let list = displays::list_displays()?;
+        let active_id = self.active_display_id();
+        displays::resolve_active_display(&list, active_id.as_deref())
+            .context("no active display detected on Windows")
+    }
+
+    fn display_at_cursor(&self) -> Result<DisplayInfo> {
+        displays::display_at_cursor()
     }
 
     async fn capture_primary(&self) -> Result<ScreenFrame> {
@@ -296,6 +368,7 @@ impl PlatformBackend for WindowsPlatform {
         let target_owned = target.clone();
         let hook_state = self.hooks.cancelled_flag();
         let lease = self.hooks.lease();
+        let active_display_id = self.active_display_id();
         let external_stop = Arc::new(AtomicBool::new(false));
         let stop_in_blocking = external_stop.clone();
 
@@ -316,11 +389,9 @@ impl PlatformBackend for WindowsPlatform {
                 Ok(())
             };
             let list = displays::list_displays()?;
-            let primary = list
-                .into_iter()
-                .next()
+            let active_disp = displays::resolve_active_display(&list, active_display_id.as_deref())
                 .context("no active display detected on Windows")?;
-            input::execute_action(&primary, &action_owned, &lease, &target_owned, &check)
+            input::execute_action(&active_disp, &action_owned, &lease, &target_owned, &check)
         });
 
         let mut poll = tokio::time::interval(Duration::from_millis(10));
@@ -344,11 +415,11 @@ impl PlatformBackend for WindowsPlatform {
     }
 
     fn snap_control_at(&self, point: NormalizedPoint) -> Option<NormalizedPoint> {
-        let list = displays::list_displays().ok()?;
-        let primary = list.into_iter().next()?;
-        let phys = primary.to_physical(point);
-        let snapped = uia::snap_to_control_center(phys, 24)?;
-        Some(primary.to_normalized(snapped.center))
+        let active_disp = self.active_display().ok()?;
+        let phys = input::normalized_to_physical(&active_disp, point);
+        let max_snap_px = (24.0 * active_disp.scale_factor.max(1.0)).round() as i32;
+        let snapped = uia::snap_to_control_center_on_display(phys, &active_disp, max_snap_px)?;
+        Some(input::physical_to_normalized(&active_disp, snapped.center))
     }
 
     fn list_foreground_controls(
@@ -356,7 +427,8 @@ impl PlatformBackend for WindowsPlatform {
         max_items: usize,
         filter: Option<&str>,
     ) -> Vec<crate::UiControlInfo> {
-        uia::list_foreground_controls(max_items, filter)
+        let active_disp = self.active_display().ok();
+        uia::list_foreground_controls_on_display(max_items, filter, active_disp.as_ref())
     }
 
     fn recent_transient_popups(&self, window_secs: u64) -> Vec<crate::TransientPopupInfo> {

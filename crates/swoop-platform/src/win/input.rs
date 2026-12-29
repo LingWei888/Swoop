@@ -8,7 +8,7 @@ use anyhow::{Result, bail};
 use std::thread;
 use std::time::{Duration, Instant};
 use swoop_tools::{AgentAction, MouseButton};
-use swoop_vision::{DisplayInfo, PhysicalPoint};
+use swoop_vision::{DisplayInfo, NormalizedPoint, PhysicalPoint, ScreenRect};
 use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, POINT};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
@@ -67,7 +67,7 @@ pub fn execute_action(
             check(target)?;
             let home = current_cursor_pos();
             lease.begin_loan(home, Duration::from_millis(800));
-            let pt = display.to_physical(*point);
+            let pt = normalized_to_physical(display, *point);
             let res = (|| -> Result<()> {
                 move_cursor_physical(pt)?;
                 thread::sleep(Duration::from_millis(12));
@@ -96,7 +96,7 @@ pub fn execute_action(
             check(target)?;
             let home = current_cursor_pos();
             lease.begin_loan(home, Duration::from_millis(600));
-            let pt = display.to_physical(*point);
+            let pt = normalized_to_physical(display, *point);
             let res = move_cursor_physical(pt);
             // Keep pointer parked on hover target briefly so hover-only menus/buttons appear.
             thread::sleep(Duration::from_millis(90));
@@ -112,8 +112,8 @@ pub fn execute_action(
             check(target)?;
             let home = current_cursor_pos();
             lease.begin_loan(home, Duration::from_millis(2000));
-            let p1 = display.to_physical(*from);
-            let p2 = display.to_physical(*to);
+            let p1 = normalized_to_physical(display, *from);
+            let p2 = normalized_to_physical(display, *to);
             let res = (|| -> Result<()> {
                 move_cursor_physical(p1)?;
                 check(target)?;
@@ -146,7 +146,7 @@ pub fn execute_action(
             check(target)?;
             let home = current_cursor_pos();
             lease.begin_loan(home, Duration::from_millis(500));
-            let pt = display.to_physical(*point);
+            let pt = normalized_to_physical(display, *point);
             let res = (|| -> Result<()> {
                 move_cursor_physical(pt)?;
                 check(target)?;
@@ -222,31 +222,137 @@ pub fn release_all_modifiers() {
     }
 }
 
-/// Move cursor to an exact physical pixel on the virtual multi-monitor desktop.
-pub fn move_cursor_physical(pt: PhysicalPoint) -> Result<()> {
-    // SAFETY: Reading virtual screen metrics for multi-monitor absolute mouse normalization.
+/// Map a display-normalized point `[0.0, 1.0]` onto virtual desktop physical pixels using
+/// `display.bounds` (`x`, `y`, `width`, `height`), accurately handling negative secondary-display
+/// offsets and heterogeneous DPI resolutions.
+pub fn normalized_to_physical(display: &DisplayInfo, point: NormalizedPoint) -> PhysicalPoint {
+    let nx = if point.x.is_finite() {
+        f64::from(point.x).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let ny = if point.y.is_finite() {
+        f64::from(point.y).clamp(0.0, 1.0)
+    } else {
+        0.5
+    };
+    let max_x = f64::from(display.bounds.width.saturating_sub(1));
+    let max_y = f64::from(display.bounds.height.saturating_sub(1));
+    let dx = (nx * max_x).round() as i32;
+    let dy = (ny * max_y).round() as i32;
+    PhysicalPoint {
+        x: display.bounds.x.saturating_add(dx),
+        y: display.bounds.y.saturating_add(dy),
+    }
+}
+
+/// Map a virtual desktop physical pixel back onto `display`'s local normalized `[0.0, 1.0]` space.
+pub fn physical_to_normalized(display: &DisplayInfo, point: PhysicalPoint) -> NormalizedPoint {
+    let max_x = f64::from(display.bounds.width.saturating_sub(1).max(1));
+    let max_y = f64::from(display.bounds.height.saturating_sub(1).max(1));
+    let nx = (f64::from(point.x.saturating_sub(display.bounds.x)) / max_x).clamp(0.0, 1.0);
+    let ny = (f64::from(point.y.saturating_sub(display.bounds.y)) / max_y).clamp(0.0, 1.0);
+    NormalizedPoint {
+        x: nx as f32,
+        y: ny as f32,
+    }
+}
+
+/// Query the physical bounding box of the Windows virtual multi-monitor desktop.
+pub fn virtual_desktop_bounds() -> ScreenRect {
+    // SAFETY: Reading virtual screen metrics under Per-Monitor v2 DPI awareness.
     let (vx, vy, vw, vh) = unsafe {
         (
             GetSystemMetrics(SM_XVIRTUALSCREEN),
             GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1) as u32,
+            GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1) as u32,
         )
     };
-    let norm_x = (((pt.x - vx) as f64 / (vw - 1).max(1) as f64) * 65535.0)
-        .round()
+    ScreenRect {
+        x: vx,
+        y: vy,
+        width: vw,
+        height: vh,
+    }
+}
+
+/// Compute the union virtual-desktop bounding rectangle covering all given displays.
+pub fn virtual_desktop_bounds_from_displays(displays: &[DisplayInfo]) -> Option<ScreenRect> {
+    let first = displays.first()?;
+    let mut min_x = first.bounds.x;
+    let mut min_y = first.bounds.y;
+    let mut max_x = first.bounds.x.saturating_add(first.bounds.width as i32);
+    let mut max_y = first.bounds.y.saturating_add(first.bounds.height as i32);
+    for d in &displays[1..] {
+        min_x = min_x.min(d.bounds.x);
+        min_y = min_y.min(d.bounds.y);
+        max_x = max_x.max(d.bounds.x.saturating_add(d.bounds.width as i32));
+        max_y = max_y.max(d.bounds.y.saturating_add(d.bounds.height as i32));
+    }
+    Some(ScreenRect {
+        x: min_x,
+        y: min_y,
+        width: (max_x - min_x).max(1) as u32,
+        height: (max_y - min_y).max(1) as u32,
+    })
+}
+
+/// Convert a virtual desktop physical pixel into Win32 `SendInput` absolute virtual-desktop
+/// coordinates in `[0, 65535]`. Using pixel-center offset `((i + 0.5) * 65536) / dim` guarantees
+/// exact 0-px round-trip across negative monitor origins and heterogeneous resolutions.
+pub fn physical_to_virtual_desktop_absolute(
+    pt: PhysicalPoint,
+    virtual_bounds: ScreenRect,
+) -> (i32, i32) {
+    let vw = virtual_bounds.width.max(1) as i32;
+    let vh = virtual_bounds.height.max(1) as i32;
+    let rel_x = pt.x.saturating_sub(virtual_bounds.x).clamp(0, vw - 1);
+    let rel_y = pt.y.saturating_sub(virtual_bounds.y).clamp(0, vh - 1);
+    let norm_x = (((f64::from(rel_x) + 0.5) * 65536.0) / f64::from(vw))
+        .floor()
         .clamp(0.0, 65535.0) as i32;
-    let norm_y = (((pt.y - vy) as f64 / (vh - 1).max(1) as f64) * 65535.0)
-        .round()
+    let norm_y = (((f64::from(rel_y) + 0.5) * 65536.0) / f64::from(vh))
+        .floor()
         .clamp(0.0, 65535.0) as i32;
-    // Sync physical pixel position directly and emit virtual-desktop absolute SendInput.
-    let _ = unsafe { SetCursorPos(pt.x, pt.y) };
+    (norm_x, norm_y)
+}
+
+/// Inverse of [`physical_to_virtual_desktop_absolute`] matching Win32's virtual desktop decoding.
+pub fn virtual_desktop_absolute_to_physical(
+    dx: i32,
+    dy: i32,
+    virtual_bounds: ScreenRect,
+) -> PhysicalPoint {
+    let vw = i64::from(virtual_bounds.width.max(1));
+    let vh = i64::from(virtual_bounds.height.max(1));
+    let clamped_x = i64::from(dx.clamp(0, 65535));
+    let clamped_y = i64::from(dy.clamp(0, 65535));
+    let rel_x = ((clamped_x * vw) >> 16) as i32;
+    let rel_y = ((clamped_y * vh) >> 16) as i32;
+    PhysicalPoint {
+        x: virtual_bounds.x.saturating_add(rel_x),
+        y: virtual_bounds.y.saturating_add(rel_y),
+    }
+}
+
+/// Move cursor to an exact physical pixel on the virtual multi-monitor desktop.
+pub fn move_cursor_physical(pt: PhysicalPoint) -> Result<()> {
+    let vbounds = virtual_desktop_bounds();
+    let (norm_x, norm_y) = physical_to_virtual_desktop_absolute(pt, vbounds);
+    // Emit virtual-desktop absolute SendInput so apps receive proper mouse-move messages.
     send_mouse(
         MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         norm_x,
         norm_y,
         0,
-    )
+    )?;
+    // Enforce exact physical pixel landing; repeat once if crossing a heterogeneous-DPI boundary.
+    let _ = unsafe { SetCursorPos(pt.x, pt.y) };
+    if current_cursor_pos() != pt {
+        let _ = unsafe { SetCursorPos(pt.x, pt.y) };
+    }
+    Ok(())
 }
 
 /// Focus an already-running application window matching `app_name`, or launch it from
@@ -876,5 +982,121 @@ mod tests {
             Some("notepad.exe"),
             Some("Untitled - Notepad")
         ));
+    }
+
+    #[test]
+    fn multi_display_coordinate_roundtrip_with_negative_offsets_and_heterogeneous_dpi() {
+        let displays = vec![
+            // Primary 1080p at 100% DPI.
+            DisplayInfo {
+                id: "primary".into(),
+                name: "Primary".into(),
+                bounds: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                },
+                scale_factor: 1.0,
+                is_primary: true,
+            },
+            // Left secondary QHD with negative X and negative Y offsets at 150% DPI.
+            DisplayInfo {
+                id: "left-neg".into(),
+                name: "Left Secondary".into(),
+                bounds: ScreenRect {
+                    x: -2560,
+                    y: -360,
+                    width: 2560,
+                    height: 1440,
+                },
+                scale_factor: 1.5,
+                is_primary: false,
+            },
+            // Right secondary 4K at 200% DPI.
+            DisplayInfo {
+                id: "right-4k".into(),
+                name: "Right 4K".into(),
+                bounds: ScreenRect {
+                    x: 1920,
+                    y: 0,
+                    width: 3840,
+                    height: 2160,
+                },
+                scale_factor: 2.0,
+                is_primary: false,
+            },
+        ];
+
+        let vbounds = virtual_desktop_bounds_from_displays(&displays).unwrap();
+        assert_eq!(
+            vbounds,
+            ScreenRect {
+                x: -2560,
+                y: -360,
+                width: 2560 + 1920 + 3840,
+                height: 2160 + 360,
+            }
+        );
+
+        let sample_points = [
+            NormalizedPoint { x: 0.0, y: 0.0 },
+            NormalizedPoint { x: 1.0, y: 1.0 },
+            NormalizedPoint { x: 0.5, y: 0.5 },
+            NormalizedPoint { x: 0.25, y: 0.75 },
+            NormalizedPoint { x: 0.875, y: 0.125 },
+        ];
+
+        for display in &displays {
+            for norm in sample_points {
+                let phys = normalized_to_physical(display, norm);
+                assert!(
+                    phys.x >= display.bounds.x
+                        && phys.x < display.bounds.x + display.bounds.width as i32
+                );
+                assert!(
+                    phys.y >= display.bounds.y
+                        && phys.y < display.bounds.y + display.bounds.height as i32
+                );
+
+                // Virtual desktop absolute round-trip must hit the exact physical pixel (0 px drift).
+                let (abs_x, abs_y) = physical_to_virtual_desktop_absolute(phys, vbounds);
+                assert!((0..=65535).contains(&abs_x));
+                assert!((0..=65535).contains(&abs_y));
+                let decoded = virtual_desktop_absolute_to_physical(abs_x, abs_y, vbounds);
+                assert_eq!(
+                    decoded, phys,
+                    "virtual desktop round-trip drift on display '{}' for norm ({}, {})",
+                    display.id, norm.x, norm.y
+                );
+
+                // Back to display-normalized coordinates.
+                let back_norm = physical_to_normalized(display, decoded);
+                assert!((back_norm.x - norm.x).abs() <= 1.0 / display.bounds.width as f32);
+                assert!((back_norm.y - norm.y).abs() <= 1.0 / display.bounds.height as f32);
+            }
+        }
+
+        // Exact boundary checks on negative-offset secondary monitor.
+        let left = &displays[1];
+        assert_eq!(
+            normalized_to_physical(left, NormalizedPoint { x: 0.0, y: 0.0 }),
+            PhysicalPoint { x: -2560, y: -360 }
+        );
+        assert_eq!(
+            normalized_to_physical(left, NormalizedPoint { x: 1.0, y: 1.0 }),
+            PhysicalPoint { x: -1, y: 1079 }
+        );
+    }
+
+    #[test]
+    fn pointer_lease_preserves_negative_secondary_display_coordinates() {
+        let lease = PointerLease::new();
+        let home = PhysicalPoint { x: -1200, y: -150 };
+        lease.begin_loan(home, Duration::from_secs(1));
+        let verdict = lease.on_physical_move(PhysicalPoint { x: -1175, y: -170 });
+        assert!(verdict.suppress);
+        let restore = lease.end_loan(false).expect("restore point expected");
+        assert_eq!(restore, PhysicalPoint { x: -1175, y: -170 });
     }
 }
