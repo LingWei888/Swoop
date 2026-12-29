@@ -4,10 +4,12 @@
 //! auto-resume after user takeover, and per-action policy guard.
 
 pub mod fast_path;
+pub mod tool_router;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use swoop_models::{
@@ -15,14 +17,14 @@ use swoop_models::{
     ZoomCropAttachment,
 };
 use swoop_platform::{InputTarget, PlatformBackend};
-use swoop_policy::{ActionContext, PolicyDecision, PolicyEngine};
+use swoop_policy::{ActionContext, PolicyDecision, PolicyEngine, RiskLevel};
 use swoop_telemetry::{AuditCategory, AuditEvent, JsonlAuditWriter};
 use swoop_tools::{AgentAction, MouseButton, ToolRegistry};
 use swoop_vision::{
     ImageBudget, NormalizedPoint, PatchSnapshot, PrecisionCrop, PrivacyMaskConfig, ScreenFrame,
     VerificationOutcome, apply_privacy_masks, draw_miss_cross, frame_difference,
 };
-use swoop_voice::SteeringController;
+use swoop_voice::{SteeringController, parse_confirmation};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -107,7 +109,35 @@ pub type PreferenceObserver = Arc<dyn Fn(&str) + Send + Sync>;
 /// Optional observer notified during interactive Teach / Guide mode.
 pub type TeachObserver = Arc<dyn Fn(TeachEvent) + Send + Sync>;
 
+/// High-risk action details presented to the user during in-place confirmation.
+#[derive(Debug, Clone)]
+pub struct ConfirmationRequest {
+    pub action: AgentAction,
+    pub risk: RiskLevel,
+    pub reason: String,
+    pub foreground_title: Option<String>,
+    pub timeout: Duration,
+}
+
+/// User decision returned by an injected [`ConfirmationHandler`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfirmationDecision {
+    Approve,
+    Reject,
+    TimedOut,
+}
+
+/// Asynchronous confirmation callback injected by interactive hosts (e.g. desktop UI).
+/// When omitted, `PolicyDecision::RequireConfirmation` preserves legacy pause-and-return behavior.
+pub type ConfirmationHandler = Arc<
+    dyn Fn(ConfirmationRequest) -> Pin<Box<dyn Future<Output = ConfirmationDecision> + Send>>
+        + Send
+        + Sync,
+>;
+
 const TEACH_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
+const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Normalized signature for detecting both identical single-step repeats and multi-step cycles.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,6 +315,16 @@ enum TeachWaitInterrupt {
     TimedOut,
 }
 
+enum ConfirmationWaitOutcome {
+    Approved,
+    Rejected {
+        detail: String,
+        redirect: Option<String>,
+    },
+    TimedOut,
+    Stopped,
+}
+
 /// Core Swoop orchestration engine wiring together platform, model, hybrid MCP/local tools,
 /// privacy masking, steering, audit writer, and policy guard.
 pub struct SwoopEngine {
@@ -298,6 +338,7 @@ pub struct SwoopEngine {
     observer: Option<StateObserver>,
     action_observer: Option<ActionObserver>,
     teach_observer: Option<TeachObserver>,
+    confirmation_handler: Option<ConfirmationHandler>,
     aim_observer: Option<AimHook>,
     initial_history: Vec<TurnRecord>,
     user_preferences: Vec<String>,
@@ -329,6 +370,7 @@ impl SwoopEngine {
             observer: None,
             action_observer: None,
             teach_observer: None,
+            confirmation_handler: None,
             aim_observer: None,
             initial_history: Vec::new(),
             user_preferences: Vec::new(),
@@ -377,6 +419,11 @@ impl SwoopEngine {
 
     pub fn with_teach_observer(mut self, observer: TeachObserver) -> Self {
         self.teach_observer = Some(observer);
+        self
+    }
+
+    pub fn with_confirmation_handler(mut self, handler: ConfirmationHandler) -> Self {
+        self.confirmation_handler = Some(handler);
         self
     }
 
@@ -650,6 +697,130 @@ impl SwoopEngine {
         }
     }
 
+    /// Await an in-place confirmation decision while racing against `SteeringController`
+    /// voice/text responses ("确认/好" or "不要/取消"), double-Esc emergency stop, and timeout.
+    async fn await_confirmation(
+        &self,
+        handler: &ConfirmationHandler,
+        req: ConfirmationRequest,
+    ) -> ConfirmationWaitOutcome {
+        if self.platform.is_cancelled() {
+            return ConfirmationWaitOutcome::Stopped;
+        }
+        if self.steering.is_stop_requested() {
+            self.steering.reset();
+            return ConfirmationWaitOutcome::Rejected {
+                detail: "cancelled via steering stop phrase".into(),
+                redirect: None,
+            };
+        }
+
+        let timeout_dur = req.timeout;
+        let mut handler_fut = handler(req);
+        let cancel_notify = self.platform.cancel_notify();
+        let steer_notify = self.steering.notifier();
+        let deadline = tokio::time::sleep(timeout_dur);
+        tokio::pin!(deadline);
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = async {
+                    match &cancel_notify {
+                        Some(n) => n.notified().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    if self.platform.is_cancelled() {
+                        return ConfirmationWaitOutcome::Stopped;
+                    }
+                }
+                _ = steer_notify.notified() => {
+                    if self.platform.is_cancelled() {
+                        return ConfirmationWaitOutcome::Stopped;
+                    }
+                    if self.steering.is_stop_requested() {
+                        self.steering.reset();
+                        return ConfirmationWaitOutcome::Rejected {
+                            detail: "rejected verbally via steering cancel phrase".into(),
+                            redirect: None,
+                        };
+                    }
+                    if let Some(raw) = self.steering.take_pending_steering() {
+                        let cleaned = raw
+                            .strip_prefix("[CORRECTION]")
+                            .map(str::trim)
+                            .unwrap_or(raw.trim());
+                        match parse_confirmation(cleaned) {
+                            Some(true) => return ConfirmationWaitOutcome::Approved,
+                            Some(false) => {
+                                return ConfirmationWaitOutcome::Rejected {
+                                    detail: format!("rejected verbally: {cleaned}"),
+                                    redirect: None,
+                                };
+                            }
+                            None => {
+                                return ConfirmationWaitOutcome::Rejected {
+                                    detail: format!("redirected by user: {cleaned}"),
+                                    redirect: Some(raw),
+                                };
+                            }
+                        }
+                    }
+                }
+                decision = &mut handler_fut => {
+                    if self.platform.is_cancelled() {
+                        return ConfirmationWaitOutcome::Stopped;
+                    }
+                    return match decision {
+                        ConfirmationDecision::Approve => ConfirmationWaitOutcome::Approved,
+                        ConfirmationDecision::Reject => ConfirmationWaitOutcome::Rejected {
+                            detail: "rejected by user confirmation prompt".into(),
+                            redirect: None,
+                        },
+                        ConfirmationDecision::TimedOut => ConfirmationWaitOutcome::TimedOut,
+                    };
+                }
+                _ = &mut deadline => {
+                    return ConfirmationWaitOutcome::TimedOut;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(15)) => {
+                    if self.platform.is_cancelled() {
+                        return ConfirmationWaitOutcome::Stopped;
+                    }
+                    if self.steering.is_stop_requested() {
+                        self.steering.reset();
+                        return ConfirmationWaitOutcome::Rejected {
+                            detail: "rejected verbally via steering cancel phrase".into(),
+                            redirect: None,
+                        };
+                    }
+                    if let Some(raw) = self.steering.take_pending_steering() {
+                        let cleaned = raw
+                            .strip_prefix("[CORRECTION]")
+                            .map(str::trim)
+                            .unwrap_or(raw.trim());
+                        match parse_confirmation(cleaned) {
+                            Some(true) => return ConfirmationWaitOutcome::Approved,
+                            Some(false) => {
+                                return ConfirmationWaitOutcome::Rejected {
+                                    detail: format!("rejected verbally: {cleaned}"),
+                                    redirect: None,
+                                };
+                            }
+                            None => {
+                                return ConfirmationWaitOutcome::Rejected {
+                                    detail: format!("redirected by user: {cleaned}"),
+                                    redirect: Some(raw),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn finalize_report(
         &self,
         session_id: Uuid,
@@ -742,6 +913,7 @@ impl SwoopEngine {
         let mut user_preferences: Vec<String> = self.user_preferences.clone();
         let mut next_high_res = false;
         let mut unchanged_streak: u32 = 0;
+        let mut consecutive_missed_clicks: u32 = 0;
         let mut consecutive_look_closer: u32 = 0;
         let mut total_look_closer: u32 = 0;
         let mut empty_plan_retries: u32 = 0;
@@ -753,18 +925,14 @@ impl SwoopEngine {
         let mut reusable_frame: Option<(ScreenFrame, Instant)> = None;
         let is_admin = self.platform.is_elevated();
 
-        // Discover registered local & MCP tools once per task so the planner receives
-        // full first-class parameter schemas (not just plain-text descriptions).
+        // Discover registered local & MCP tools once per task; per-turn intent routing selects
+        // only the descriptors relevant to the current instruction, foreground app, and state.
         let registered_servers = self.tools.server_names();
-        let tool_descriptors = if registered_servers.is_empty() {
+        let all_tool_descriptors = if registered_servers.is_empty() {
             Vec::new()
         } else {
             self.tools.list_all_tools().await
         };
-        let available_tools: Vec<String> = tool_descriptors
-            .iter()
-            .map(|t| format!("{}:{} — {}", t.server, t.name, t.description))
-            .collect();
 
         // Stage 2: Deterministic local fast-path for simple unambiguous single-step commands in live mode.
         if !options.dry_run
@@ -1031,7 +1199,7 @@ impl SwoopEngine {
                 ));
             }
 
-            let plan_revision = self.steering.revision();
+            let mut plan_revision = self.steering.revision();
             self.notify(AgentState::Planning, &live_instruction);
 
             // Reuse fresh settled frame from the previous turn if still within 150ms,
@@ -1082,6 +1250,7 @@ impl SwoopEngine {
             // Self-correction vision assist: if the previous click had no visible effect on its
             // target, draw a crisp red crosshair ONLY on the model-bound screenshot AND attach a
             // 2× enlarged PrecisionCrop around that region so the model can correct its aim.
+            let had_missed_click = last_missed_click.is_some();
             let mut miss_cross_hint: Option<String> = None;
             let mut zoom_crop: Option<ZoomCropAttachment> = None;
             if let Some(missed_pt) = last_missed_click.take() {
@@ -1143,6 +1312,24 @@ impl SwoopEngine {
                 .then_some(observation.text)
             });
 
+            let routed = tool_router::route_tools(
+                &all_tool_descriptors,
+                &tool_router::ToolRoutingContext {
+                    instruction: &live_instruction,
+                    foreground_process: fg.process_name.as_deref(),
+                    foreground_title: fg.title.as_deref(),
+                    unchanged_streak,
+                    had_missed_click,
+                    consecutive_missed_clicks,
+                    step_index,
+                },
+            );
+            let turn_available_tools: Vec<String> = routed
+                .descriptors
+                .iter()
+                .map(|t| format!("{}:{} — {}", t.server, t.name, t.description))
+                .collect();
+
             let req = PlanRequest {
                 instruction: req_instruction,
                 step_index,
@@ -1153,8 +1340,8 @@ impl SwoopEngine {
                 is_admin,
                 high_res: use_high_res,
                 history: history.clone(),
-                available_tools: available_tools.clone(),
-                tool_descriptors: tool_descriptors.clone(),
+                available_tools: turn_available_tools,
+                tool_descriptors: routed.descriptors,
                 zoom_crop,
                 miss_cross_hint,
                 working_notes: working_notes.clone(),
@@ -1440,7 +1627,7 @@ impl SwoopEngine {
                 }
 
                 // Re-query LIVE foreground window & focus BEFORE EVERY action in the batch!
-                let live_target = self.platform.input_target()?;
+                let mut live_target = self.platform.input_target()?;
                 let live_ctx = ActionContext {
                     foreground_process: live_target.window.process_name.clone(),
                     foreground_title: live_target.window.title.clone(),
@@ -1521,375 +1708,161 @@ impl SwoopEngine {
                 }
 
                 // Evaluate safety policy against the LIVE foreground window right before execution!
-                match self.policy.evaluate(&action, &live_ctx) {
-                    PolicyDecision::Allow => {
-                        if options.teach_mode
-                            && !options.dry_run
-                            && !matches!(
-                                action,
-                                AgentAction::InvokeTool { .. } | AgentAction::Wait { .. }
-                            )
-                        {
-                            // In Teach mode we display the model's human-readable explanation on
-                            // screen, so finish reading any trailing Completed event to populate
-                            // `plan_thought` before rendering the guide callout.
-                            while plan_thought.is_empty() {
-                                match self.run_cancellable(plan_revision, stream_rx.recv()).await {
-                                    Ok(Some(PlanStreamEvent::Completed {
-                                        thought,
-                                        estimated_cost_usd,
-                                    })) => {
-                                        plan_thought = thought;
-                                        total_cost_usd += estimated_cost_usd;
-                                        break;
-                                    }
-                                    Ok(Some(PlanStreamEvent::Action(_))) => {}
-                                    Ok(None) => break,
-                                    Err(InterruptKind::Stopped) => {
-                                        return Ok(self.finish_stopped(
-                                            session_id,
-                                            step_index,
-                                            total_cost_usd,
-                                            audit_events,
-                                        ));
-                                    }
-                                    Err(InterruptKind::Steered) => continue 'outer,
-                                }
-                            }
-                            let guide_text =
-                                format_teach_instruction(step_index + 1, &action, &plan_thought);
-                            let wait_baseline_ms = self.platform.last_user_input_ms();
-                            self.notify(AgentState::WaitingConfirm, &guide_text);
-                            self.notify_action(&action);
-                            self.notify_teach(TeachEvent::ShowGuide {
-                                step: step_index + 1,
-                                action: action.clone(),
-                                instruction: guide_text.clone(),
-                            });
-
-                            audit_events.push(AuditEvent::new(
+                let action_authorized = match self.policy.evaluate(&action, &live_ctx) {
+                    PolicyDecision::Allow => true,
+                    PolicyDecision::RequireConfirmation { risk, reason } => {
+                        audit_events.push(AuditEvent::new(
+                            session_id,
+                            AuditCategory::ConfirmationRequested,
+                            format!("Confirmation required ({risk:?}): {reason}"),
+                        ));
+                        let Some(handler) = &self.confirmation_handler else {
+                            let summary = format!("Paused for confirmation: {reason}");
+                            self.notify(AgentState::WaitingConfirm, &summary);
+                            return Ok(self.finalize_report(
                                 session_id,
-                                AuditCategory::ActionExecuted,
-                                format!("Teach guide step {}: {}", step_index + 1, guide_text),
+                                AgentState::WaitingConfirm,
+                                summary,
+                                step_index,
+                                total_cost_usd,
+                                audit_events,
                             ));
+                        };
 
-                            match self
-                                .wait_for_teach_user_step(
-                                    plan_revision,
-                                    wait_baseline_ms,
-                                    &raw_frame,
-                                )
+                        // Snapshot pre-confirmation window identity and local click pixels so
+                        // we can re-verify nothing shifted while the user was deciding.
+                        let confirm_target = live_target.clone();
+                        let confirm_patch = if let AgentAction::Click { point, .. } = &action {
+                            let pre_frame = self
+                                .platform
+                                .capture_primary()
                                 .await
-                            {
-                                Ok((settled_frame, global_diff)) => {
-                                    last_seen_user_input = self.platform.last_user_input_ms();
-                                    let after_target =
-                                        self.platform.input_target().unwrap_or_default();
-                                    let window_changed = !live_target.same_window(&after_target);
-                                    if let Some(after) = settled_frame {
-                                        reusable_frame = Some((after, Instant::now()));
-                                    }
-                                    step_index += 1;
-                                    let mut outcome = format!(
-                                        "Guided user ({guide_text}); user performed action"
-                                    );
-                                    if window_changed {
-                                        outcome.push_str(&format!(
-                                            " — foreground window changed to [{}] {}",
-                                            after_target
-                                                .window
-                                                .process_name
-                                                .as_deref()
-                                                .unwrap_or("unknown"),
-                                            after_target
-                                                .window
-                                                .title
-                                                .as_deref()
-                                                .unwrap_or("untitled")
-                                        ));
-                                    } else if let Some(d) = global_diff
-                                        && d >= 0.004
-                                    {
-                                        outcome.push_str(&format!(
-                                            " — screen visibly changed ({:.1}% diff)",
-                                            d * 100.0
-                                        ));
-                                    } else {
-                                        outcome.push_str(
-                                            " — inspect the new screenshot carefully to guide the next step",
-                                        );
-                                    }
-                                    push_history(
-                                        &mut history,
-                                        TurnRecord {
-                                            thought: plan_thought.clone(),
-                                            actions_summary: format!("Teach({action:?})"),
-                                            outcome,
-                                            image_data_url: turn_thumb,
-                                            call_id: None,
-                                            tool_name: None,
-                                            tool_arguments: None,
-                                        },
-                                    );
-                                    continue 'outer;
-                                }
-                                Err(TeachWaitInterrupt::Stopped) => {
-                                    return Ok(self.finish_stopped(
-                                        session_id,
-                                        step_index,
-                                        total_cost_usd,
-                                        audit_events,
-                                    ));
-                                }
-                                Err(TeachWaitInterrupt::Steered) => {
-                                    info!(%session_id, "mid-turn steering interrupted teach wait; re-planning");
-                                    continue 'outer;
-                                }
-                                Err(TeachWaitInterrupt::TimedOut) => {
-                                    let summary = "Teach mode paused after waiting for user action"
-                                        .to_string();
-                                    audit_events.push(AuditEvent::new(
-                                        session_id,
-                                        AuditCategory::SessionEnded,
-                                        summary.clone(),
-                                    ));
-                                    self.notify(AgentState::Paused, &summary);
-                                    return Ok(self.finalize_report(
-                                        session_id,
-                                        AgentState::Paused,
-                                        summary,
-                                        step_index,
-                                        total_cost_usd,
-                                        audit_events,
-                                    ));
-                                }
-                            }
-                        }
-
-                        self.notify(AgentState::Acting, &live_instruction);
-                        self.notify_action(&action);
-                        let effective_dry_run = options.dry_run || options.teach_mode;
-
-                        // Snapshot local target neighborhood right before GUI pointer actions for post-verification.
-                        match &action {
-                            AgentAction::Click { point, .. } => {
-                                turn_last_click = Some(*point);
-                                last_pointer_point = Some(*point);
-                                if let Some(patch) = PatchSnapshot::capture(&raw_frame, *point, 24)
-                                {
-                                    target_patches.push(patch);
-                                }
-                            }
-                            AgentAction::Move { point } | AgentAction::Scroll { point, .. } => {
-                                last_pointer_point = Some(*point);
-                                if let Some(patch) = PatchSnapshot::capture(&raw_frame, *point, 24)
-                                {
-                                    target_patches.push(patch);
-                                }
-                            }
-                            AgentAction::Drag { from, to } => {
-                                last_pointer_point = Some(*from);
-                                if let Some(p1) = PatchSnapshot::capture(&raw_frame, *from, 24) {
-                                    target_patches.push(p1);
-                                }
-                                if let Some(p2) = PatchSnapshot::capture(&raw_frame, *to, 24) {
-                                    target_patches.push(p2);
-                                }
-                            }
-                            AgentAction::OpenApp { app_name } => {
-                                opened_apps.push(app_name.clone());
-                            }
-                            _ => {}
-                        }
-
-                        if let AgentAction::InvokeTool {
-                            ref server,
-                            ref tool_name,
-                            ref arguments,
-                        } = action
-                        {
-                            let (output_summary, audit_category) = if effective_dry_run {
-                                (
-                                    format!("Dry-run tool {server}:{tool_name}"),
-                                    AuditCategory::ActionExecuted,
-                                )
-                            } else {
-                                match self
-                                    .tools
-                                    .invoke(server, tool_name, arguments.clone())
-                                    .await
-                                {
-                                    Ok(out) => {
-                                        let category = if out.success {
-                                            AuditCategory::ActionExecuted
-                                        } else {
-                                            AuditCategory::ActionEffectUnknown
-                                        };
-                                        let output = if out.success {
-                                            format!(
-                                                "Tool {server}:{tool_name} (success=true): {}",
-                                                truncate_chars(&out.message, 4000)
-                                            )
-                                        } else {
-                                            format!(
-                                                "Tool {server}:{tool_name} returned success=false. Its external effect is unknown. Inspect current state before any retry. Result: {}",
-                                                truncate_chars(&out.message, 4000)
-                                            )
-                                        };
-                                        (output, category)
-                                    }
-                                    Err(err) => {
-                                        warn!(
-                                            %session_id,
-                                            server,
-                                            tool_name,
-                                            error = %err,
-                                            "tool invocation failed; feeding error observation back to model"
-                                        );
-                                        (
-                                            format!(
-                                                "Tool {server}:{tool_name} failed after dispatch may have started. Its external effect is unknown. Inspect current state before any retry. Error: {err}"
-                                            ),
-                                            AuditCategory::ActionEffectUnknown,
-                                        )
-                                    }
-                                }
-                            };
-                            // Keep tool outputs strictly in structured tool-result history,
-                            // NEVER mutating `live_instruction` (prevents prompt injection & bloat).
-                            exec_error_streak = 0;
-                            turn_tool_outputs.push(output_summary.clone());
-                            loop_detector.record(&action);
-                            turn_executed_actions.push(action.clone());
-                            turn_executed.push(output_summary.clone());
-                            step_index += 1;
-                            let mut event = AuditEvent::new(
-                                session_id,
-                                audit_category,
-                                format!("Tool {server}:{tool_name} returned"),
-                            );
-                            event.target_app = live_target.window.process_name.clone();
-                            audit_events.push(event);
-                            if self.steering.revision() != plan_revision {
-                                aborted_reason = Some(
-                                    "user input changed while a tool call was in flight; its result was recorded and the remaining plan was cancelled".into(),
-                                );
-                                break;
-                            }
-                        } else if let AgentAction::Wait { millis } = action {
-                            turn_dry_run = effective_dry_run;
-                            if !effective_dry_run
-                                && let Some(kind) = self
-                                    .execute_smart_wait(
-                                        millis,
-                                        plan_revision,
-                                        &raw_frame,
-                                        &live_target,
-                                    )
-                                    .await
-                            {
-                                match kind {
-                                    InterruptKind::Stopped => {
-                                        return Ok(self.finish_stopped(
-                                            session_id,
-                                            step_index,
-                                            total_cost_usd,
-                                            audit_events,
-                                        ));
-                                    }
-                                    InterruptKind::Steered => {
-                                        aborted_reason = Some(
-                                            "wait interrupted by mid-turn steering".to_string(),
-                                        );
-                                        break;
-                                    }
-                                }
-                            }
-                            loop_detector.record(&action);
-                            turn_executed_actions.push(action.clone());
-                            turn_executed.push(format!("{action:?}"));
-                            step_index += 1;
-                            audit_events.push(AuditEvent::new(
-                                session_id,
-                                AuditCategory::ActionExecuted,
-                                format!("Executed {:?} (dry_run={})", action, effective_dry_run),
-                            ));
+                                .ok()
+                                .and_then(|f| f.into_comparable().ok())
+                                .filter(|f| !f.bytes.is_empty())
+                                .unwrap_or_else(|| raw_frame.clone());
+                            PatchSnapshot::capture(&pre_frame, *point, 24)
                         } else {
-                            // Apply remaining inter-step rhythm only when a second GUI action
-                            // arrives faster than the UI settle beat (never sleeps after the last step!).
-                            if !effective_dry_run
-                                && let Some((prev_at, min_gap_ms)) = pending_inter_step_gap.take()
-                            {
-                                let needed = Duration::from_millis(min_gap_ms)
-                                    .saturating_sub(prev_at.elapsed());
-                                if !needed.is_zero()
-                                    && let Some(kind) =
-                                        self.sleep_cancellable(plan_revision, needed).await
-                                {
-                                    match kind {
-                                        InterruptKind::Stopped => {
-                                            return Ok(self.finish_stopped(
-                                                session_id,
-                                                step_index,
-                                                total_cost_usd,
-                                                audit_events,
-                                            ));
-                                        }
-                                        InterruptKind::Steered => {
-                                            aborted_reason = Some(
-                                                "cancelled remaining streamed steps due to mid-turn steering"
-                                                    .to_string(),
-                                            );
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            let exec_res = if effective_dry_run {
-                                self.platform.execute_action(&action, true).await
-                            } else {
-                                let guard = || {
-                                    !self.is_stopped() && self.steering.revision() == plan_revision
-                                };
-                                let res = self
-                                    .platform
-                                    .execute_checked(&action, &live_target, &guard)
-                                    .await;
-                                self.platform.invalidate_frame_cache();
-                                res
-                            };
-                            if let Err(err) = exec_res {
-                                if self.is_stopped() {
-                                    return Ok(self.finish_stopped(
-                                        session_id,
-                                        step_index,
-                                        total_cost_usd,
-                                        audit_events,
-                                    ));
-                                }
-                                if self.steering.revision() != plan_revision {
-                                    aborted_reason = Some(
-                                        "cancelled remaining streamed steps due to mid-turn steering"
-                                            .to_string(),
-                                    );
-                                    break;
-                                }
-                                exec_error_streak += 1;
-                                warn!(
-                                    %session_id,
-                                    streak = exec_error_streak,
-                                    error = %err,
-                                    "action execution interrupted; returning observation to model for re-planning"
-                                );
+                            None
+                        };
+
+                        let confirm_msg = format!("Waiting for confirmation: {reason}");
+                        self.notify(AgentState::WaitingConfirm, &confirm_msg);
+
+                        let confirm_req = ConfirmationRequest {
+                            action: action.clone(),
+                            risk,
+                            reason: reason.clone(),
+                            foreground_title: confirm_target.window.title.clone(),
+                            timeout: CONFIRMATION_TIMEOUT,
+                        };
+                        match self.await_confirmation(handler, confirm_req).await {
+                            ConfirmationWaitOutcome::Approved => {
                                 audit_events.push(AuditEvent::new(
                                     session_id,
-                                    AuditCategory::Error,
-                                    format!("Action {:?} interrupted: {err}", action),
+                                    AuditCategory::ConfirmationDecision,
+                                    format!("Approved high-risk action ({risk:?}): {reason}"),
                                 ));
-                                if exec_error_streak >= MAX_EXEC_ERROR_STREAK {
-                                    let summary = format!(
-                                        "Action repeatedly blocked or interrupted ({MAX_EXEC_ERROR_STREAK} times): {err}"
-                                    );
+                                // Refresh user-input watermark & revision so clicking the confirm
+                                // button or saying "确认" does not trigger false takeover/abort.
+                                last_seen_user_input = self.platform.last_user_input_ms();
+                                plan_revision = self.steering.revision();
+
+                                // Mandatory post-approval re-verification: foreground handle/title
+                                // and click local pixel neighborhood must match pre-confirmation state.
+                                let post_target = self.platform.input_target()?;
+                                let window_unchanged = confirm_target.same_window(&post_target)
+                                    && confirm_target.window.title == post_target.window.title;
+                                if !window_unchanged {
+                                    let msg = "Approved action aborted: foreground window changed during confirmation".to_string();
+                                    warn!(%session_id, "{msg}");
+                                    audit_events.push(AuditEvent::new(
+                                        session_id,
+                                        AuditCategory::PolicyBlocked,
+                                        msg.clone(),
+                                    ));
+                                    if turn_executed.is_empty() {
+                                        turn_counter += 1;
+                                        push_history(
+                                            &mut history,
+                                            TurnRecord {
+                                                thought: plan_thought.clone(),
+                                                actions_summary: format!("Aborted({action:?})"),
+                                                outcome: format!(
+                                                    "{msg}. Remaining steps in this batch were cancelled; inspect the fresh screenshot before deciding next steps."
+                                                ),
+                                                image_data_url: turn_thumb,
+                                                call_id: None,
+                                                tool_name: None,
+                                                tool_arguments: None,
+                                            },
+                                        );
+                                        continue 'outer;
+                                    }
+                                    aborted_reason = Some(format!(
+                                        "{msg}; remaining steps in this batch were cancelled"
+                                    ));
+                                    break;
+                                }
+
+                                if let Some(ref patch) = confirm_patch {
+                                    let post_frame =
+                                        self.platform.capture_primary().await?.into_comparable()?;
+                                    if let VerificationOutcome::Changed { similarity } =
+                                        patch.verify_against(&post_frame, 0.80)
+                                    {
+                                        let msg = format!(
+                                            "Approved click aborted: target pixels changed during confirmation (similarity={similarity:.2})"
+                                        );
+                                        warn!(%session_id, "{msg}");
+                                        audit_events.push(AuditEvent::new(
+                                            session_id,
+                                            AuditCategory::PolicyBlocked,
+                                            msg.clone(),
+                                        ));
+                                        reusable_frame = Some((post_frame, Instant::now()));
+                                        if turn_executed.is_empty() {
+                                            turn_counter += 1;
+                                            push_history(
+                                                &mut history,
+                                                TurnRecord {
+                                                    thought: plan_thought.clone(),
+                                                    actions_summary: format!("Aborted({action:?})"),
+                                                    outcome: format!(
+                                                        "{msg}. Remaining steps in this batch were cancelled; inspect the fresh screenshot before retrying."
+                                                    ),
+                                                    image_data_url: turn_thumb,
+                                                    call_id: None,
+                                                    tool_name: None,
+                                                    tool_arguments: None,
+                                                },
+                                            );
+                                            continue 'outer;
+                                        }
+                                        aborted_reason = Some(format!(
+                                            "{msg}; remaining steps in this batch were cancelled"
+                                        ));
+                                        break;
+                                    }
+                                }
+
+                                // Belt-and-suspenders: ensure the live target is not now strictly denied.
+                                let post_ctx = ActionContext {
+                                    foreground_process: post_target.window.process_name.clone(),
+                                    foreground_title: post_target.window.title.clone(),
+                                    step_index,
+                                    session_cost_usd: total_cost_usd,
+                                };
+                                if let PolicyDecision::Deny {
+                                    reason: deny_reason,
+                                } = self.policy.evaluate(&action, &post_ctx)
+                                {
+                                    audit_events.push(AuditEvent::new(
+                                        session_id,
+                                        AuditCategory::PolicyBlocked,
+                                        deny_reason.clone(),
+                                    ));
+                                    let summary = format!("Blocked by policy: {deny_reason}");
                                     self.notify(AgentState::Error, &summary);
                                     return Ok(self.finalize_report(
                                         session_id,
@@ -1900,58 +1873,80 @@ impl SwoopEngine {
                                         audit_events,
                                     ));
                                 }
-                                if turn_executed.is_empty() {
-                                    turn_executed.push(format!("{action:?} (interrupted)"));
-                                }
-                                aborted_reason = Some(format!(
-                                    "action {:?} was interrupted ({err}); inspect the fresh screenshot and live foreground window before continuing",
-                                    action
+
+                                live_target = post_target;
+                                // Authorize ONLY this single confirmed action; subsequent actions
+                                // still pass through full policy evaluation.
+                                true
+                            }
+                            ConfirmationWaitOutcome::Rejected { detail, redirect } => {
+                                audit_events.push(AuditEvent::new(
+                                    session_id,
+                                    AuditCategory::ConfirmationDecision,
+                                    format!(
+                                        "Rejected high-risk action ({risk:?}): {reason} ({detail})"
+                                    ),
                                 ));
+                                last_seen_user_input = self.platform.last_user_input_ms();
+                                plan_revision = self.steering.revision();
+                                if let Some(redir) = redirect {
+                                    live_instruction = format!(
+                                        "{live_instruction}\nUser mid-turn update: {redir}"
+                                    );
+                                }
+                                let reject_note = format!(
+                                    "User REJECTED high-risk action ({reason}): {detail}. Remaining actions in this batch were cleared. Do NOT retry the rejected action; choose a safe alternative or call finish/blocked."
+                                );
+                                if turn_executed.is_empty() {
+                                    turn_counter += 1;
+                                    push_history(
+                                        &mut history,
+                                        TurnRecord {
+                                            thought: plan_thought.clone(),
+                                            actions_summary: format!("Rejected({action:?})"),
+                                            outcome: reject_note,
+                                            image_data_url: turn_thumb,
+                                            call_id: None,
+                                            tool_name: None,
+                                            tool_arguments: None,
+                                        },
+                                    );
+                                    continue 'outer;
+                                }
+                                aborted_reason = Some(reject_note);
                                 break;
                             }
-                            exec_error_streak = 0;
-                            turn_dry_run = effective_dry_run;
-                            turn_had_gui_action = true;
-                            loop_detector.record(&action);
-                            turn_executed_actions.push(action.clone());
-                            turn_executed.push(format!("{action:?}"));
-                            step_index += 1;
-                            audit_events.push(AuditEvent::new(
-                                session_id,
-                                AuditCategory::ActionExecuted,
-                                format!("Executed {:?} (dry_run={})", action, effective_dry_run),
-                            ));
-
-                            let gap_ms = match &action {
-                                AgentAction::Click { .. }
-                                | AgentAction::Drag { .. }
-                                | AgentAction::Scroll { .. }
-                                | AgentAction::PressHotkey { .. } => 55,
-                                AgentAction::TypeText { .. } => 45,
-                                AgentAction::OpenApp { .. } => 140,
-                                _ => 0,
-                            };
-                            if !effective_dry_run && gap_ms > 0 {
-                                pending_inter_step_gap = Some((Instant::now(), gap_ms));
+                            ConfirmationWaitOutcome::TimedOut => {
+                                let msg = format!("Confirmation timed out: {reason}");
+                                audit_events.push(AuditEvent::new(
+                                    session_id,
+                                    AuditCategory::ConfirmationDecision,
+                                    msg.clone(),
+                                ));
+                                self.notify(AgentState::Paused, &msg);
+                                return Ok(self.finalize_report(
+                                    session_id,
+                                    AgentState::Paused,
+                                    msg,
+                                    step_index,
+                                    total_cost_usd,
+                                    audit_events,
+                                ));
+                            }
+                            ConfirmationWaitOutcome::Stopped => {
+                                audit_events.push(AuditEvent::new(
+                                    session_id,
+                                    AuditCategory::ConfirmationDecision,
+                                    "Confirmation immediately rejected by emergency stop",
+                                ));
+                                return Ok(self.finish_stopped(
+                                    session_id,
+                                    step_index,
+                                    total_cost_usd,
+                                    audit_events,
+                                ));
                             }
                         }
-                    }
-                    PolicyDecision::RequireConfirmation { risk, reason } => {
-                        audit_events.push(AuditEvent::new(
-                            session_id,
-                            AuditCategory::ConfirmationRequested,
-                            format!("Confirmation required ({risk:?}): {reason}"),
-                        ));
-                        let summary = format!("Paused for confirmation: {reason}");
-                        self.notify(AgentState::WaitingConfirm, &summary);
-                        return Ok(self.finalize_report(
-                            session_id,
-                            AgentState::WaitingConfirm,
-                            summary,
-                            step_index,
-                            total_cost_usd,
-                            audit_events,
-                        ));
                     }
                     PolicyDecision::Deny { reason } => {
                         audit_events.push(AuditEvent::new(
@@ -1969,6 +1964,415 @@ impl SwoopEngine {
                             total_cost_usd,
                             audit_events,
                         ));
+                    }
+                };
+
+                if action_authorized {
+                    if options.teach_mode
+                        && !options.dry_run
+                        && !matches!(
+                            action,
+                            AgentAction::InvokeTool { .. } | AgentAction::Wait { .. }
+                        )
+                    {
+                        // In Teach mode we display the model's human-readable explanation on
+                        // screen, so finish reading any trailing Completed event to populate
+                        // `plan_thought` before rendering the guide callout.
+                        while plan_thought.is_empty() {
+                            match self.run_cancellable(plan_revision, stream_rx.recv()).await {
+                                Ok(Some(PlanStreamEvent::Completed {
+                                    thought,
+                                    estimated_cost_usd,
+                                })) => {
+                                    plan_thought = thought;
+                                    total_cost_usd += estimated_cost_usd;
+                                    break;
+                                }
+                                Ok(Some(PlanStreamEvent::Action(_))) => {}
+                                Ok(None) => break,
+                                Err(InterruptKind::Stopped) => {
+                                    return Ok(self.finish_stopped(
+                                        session_id,
+                                        step_index,
+                                        total_cost_usd,
+                                        audit_events,
+                                    ));
+                                }
+                                Err(InterruptKind::Steered) => continue 'outer,
+                            }
+                        }
+                        let guide_text =
+                            format_teach_instruction(step_index + 1, &action, &plan_thought);
+                        let wait_baseline_ms = self.platform.last_user_input_ms();
+                        self.notify(AgentState::WaitingConfirm, &guide_text);
+                        self.notify_action(&action);
+                        self.notify_teach(TeachEvent::ShowGuide {
+                            step: step_index + 1,
+                            action: action.clone(),
+                            instruction: guide_text.clone(),
+                        });
+
+                        audit_events.push(AuditEvent::new(
+                            session_id,
+                            AuditCategory::ActionExecuted,
+                            format!("Teach guide step {}: {}", step_index + 1, guide_text),
+                        ));
+
+                        match self
+                            .wait_for_teach_user_step(plan_revision, wait_baseline_ms, &raw_frame)
+                            .await
+                        {
+                            Ok((settled_frame, global_diff)) => {
+                                last_seen_user_input = self.platform.last_user_input_ms();
+                                let after_target = self.platform.input_target().unwrap_or_default();
+                                let window_changed = !live_target.same_window(&after_target);
+                                if let Some(after) = settled_frame {
+                                    reusable_frame = Some((after, Instant::now()));
+                                }
+                                step_index += 1;
+                                let mut outcome =
+                                    format!("Guided user ({guide_text}); user performed action");
+                                if window_changed {
+                                    outcome.push_str(&format!(
+                                        " — foreground window changed to [{}] {}",
+                                        after_target
+                                            .window
+                                            .process_name
+                                            .as_deref()
+                                            .unwrap_or("unknown"),
+                                        after_target.window.title.as_deref().unwrap_or("untitled")
+                                    ));
+                                } else if let Some(d) = global_diff
+                                    && d >= 0.004
+                                {
+                                    outcome.push_str(&format!(
+                                        " — screen visibly changed ({:.1}% diff)",
+                                        d * 100.0
+                                    ));
+                                } else {
+                                    outcome.push_str(
+                                            " — inspect the new screenshot carefully to guide the next step",
+                                        );
+                                }
+                                push_history(
+                                    &mut history,
+                                    TurnRecord {
+                                        thought: plan_thought.clone(),
+                                        actions_summary: format!("Teach({action:?})"),
+                                        outcome,
+                                        image_data_url: turn_thumb,
+                                        call_id: None,
+                                        tool_name: None,
+                                        tool_arguments: None,
+                                    },
+                                );
+                                continue 'outer;
+                            }
+                            Err(TeachWaitInterrupt::Stopped) => {
+                                return Ok(self.finish_stopped(
+                                    session_id,
+                                    step_index,
+                                    total_cost_usd,
+                                    audit_events,
+                                ));
+                            }
+                            Err(TeachWaitInterrupt::Steered) => {
+                                info!(%session_id, "mid-turn steering interrupted teach wait; re-planning");
+                                continue 'outer;
+                            }
+                            Err(TeachWaitInterrupt::TimedOut) => {
+                                let summary =
+                                    "Teach mode paused after waiting for user action".to_string();
+                                audit_events.push(AuditEvent::new(
+                                    session_id,
+                                    AuditCategory::SessionEnded,
+                                    summary.clone(),
+                                ));
+                                self.notify(AgentState::Paused, &summary);
+                                return Ok(self.finalize_report(
+                                    session_id,
+                                    AgentState::Paused,
+                                    summary,
+                                    step_index,
+                                    total_cost_usd,
+                                    audit_events,
+                                ));
+                            }
+                        }
+                    }
+
+                    self.notify(AgentState::Acting, &live_instruction);
+                    self.notify_action(&action);
+                    let effective_dry_run = options.dry_run || options.teach_mode;
+
+                    // Snapshot local target neighborhood right before GUI pointer actions for post-verification.
+                    match &action {
+                        AgentAction::Click { point, .. } => {
+                            turn_last_click = Some(*point);
+                            last_pointer_point = Some(*point);
+                            if let Some(patch) = PatchSnapshot::capture(&raw_frame, *point, 24) {
+                                target_patches.push(patch);
+                            }
+                        }
+                        AgentAction::Move { point } | AgentAction::Scroll { point, .. } => {
+                            last_pointer_point = Some(*point);
+                            if let Some(patch) = PatchSnapshot::capture(&raw_frame, *point, 24) {
+                                target_patches.push(patch);
+                            }
+                        }
+                        AgentAction::Drag { from, to } => {
+                            last_pointer_point = Some(*from);
+                            if let Some(p1) = PatchSnapshot::capture(&raw_frame, *from, 24) {
+                                target_patches.push(p1);
+                            }
+                            if let Some(p2) = PatchSnapshot::capture(&raw_frame, *to, 24) {
+                                target_patches.push(p2);
+                            }
+                        }
+                        AgentAction::OpenApp { app_name } => {
+                            opened_apps.push(app_name.clone());
+                        }
+                        _ => {}
+                    }
+
+                    if let AgentAction::InvokeTool {
+                        ref server,
+                        ref tool_name,
+                        ref arguments,
+                    } = action
+                    {
+                        let (output_summary, audit_category) = if effective_dry_run {
+                            (
+                                format!("Dry-run tool {server}:{tool_name}"),
+                                AuditCategory::ActionExecuted,
+                            )
+                        } else {
+                            match self
+                                .tools
+                                .invoke(server, tool_name, arguments.clone())
+                                .await
+                            {
+                                Ok(out) => {
+                                    let category = if out.success {
+                                        AuditCategory::ActionExecuted
+                                    } else {
+                                        AuditCategory::ActionEffectUnknown
+                                    };
+                                    let output = if out.success {
+                                        format!(
+                                            "Tool {server}:{tool_name} (success=true): {}",
+                                            truncate_chars(&out.message, 4000)
+                                        )
+                                    } else {
+                                        format!(
+                                            "Tool {server}:{tool_name} returned success=false. Its external effect is unknown. Inspect current state before any retry. Result: {}",
+                                            truncate_chars(&out.message, 4000)
+                                        )
+                                    };
+                                    (output, category)
+                                }
+                                Err(err) => {
+                                    warn!(
+                                        %session_id,
+                                        server,
+                                        tool_name,
+                                        error = %err,
+                                        "tool invocation failed; feeding error observation back to model"
+                                    );
+                                    (
+                                        format!(
+                                            "Tool {server}:{tool_name} failed after dispatch may have started. Its external effect is unknown. Inspect current state before any retry. Error: {err}"
+                                        ),
+                                        AuditCategory::ActionEffectUnknown,
+                                    )
+                                }
+                            }
+                        };
+                        // Keep tool outputs strictly in structured tool-result history,
+                        // NEVER mutating `live_instruction` (prevents prompt injection & bloat).
+                        exec_error_streak = 0;
+                        turn_tool_outputs.push(output_summary.clone());
+                        loop_detector.record(&action);
+                        turn_executed_actions.push(action.clone());
+                        turn_executed.push(output_summary.clone());
+                        step_index += 1;
+                        let mut event = AuditEvent::new(
+                            session_id,
+                            audit_category,
+                            format!("Tool {server}:{tool_name} returned"),
+                        );
+                        event.target_app = live_target.window.process_name.clone();
+                        audit_events.push(event);
+                        if self.steering.revision() != plan_revision {
+                            aborted_reason = Some(
+                                    "user input changed while a tool call was in flight; its result was recorded and the remaining plan was cancelled".into(),
+                                );
+                            break;
+                        }
+                    } else if let AgentAction::Wait { millis } = action {
+                        turn_dry_run = effective_dry_run;
+                        if !effective_dry_run
+                            && let Some(kind) = self
+                                .execute_smart_wait(millis, plan_revision, &raw_frame, &live_target)
+                                .await
+                        {
+                            match kind {
+                                InterruptKind::Stopped => {
+                                    return Ok(self.finish_stopped(
+                                        session_id,
+                                        step_index,
+                                        total_cost_usd,
+                                        audit_events,
+                                    ));
+                                }
+                                InterruptKind::Steered => {
+                                    aborted_reason =
+                                        Some("wait interrupted by mid-turn steering".to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        loop_detector.record(&action);
+                        turn_executed_actions.push(action.clone());
+                        turn_executed.push(format!("{action:?}"));
+                        step_index += 1;
+                        audit_events.push(AuditEvent::new(
+                            session_id,
+                            AuditCategory::ActionExecuted,
+                            format!("Executed {:?} (dry_run={})", action, effective_dry_run),
+                        ));
+                    } else if matches!(action, AgentAction::Annotate { .. }) {
+                        // Visual-only overlay annotation: `notify_action` already dispatched it
+                        // to the desktop overlay & tracker; do not mark `turn_had_gui_action`
+                        // because `WDA_EXCLUDEFROMCAPTURE` keeps screenshots unchanged.
+                        loop_detector.record(&action);
+                        turn_executed_actions.push(action.clone());
+                        turn_executed.push(format!("{action:?}"));
+                        step_index += 1;
+                        audit_events.push(AuditEvent::new(
+                            session_id,
+                            AuditCategory::ActionExecuted,
+                            format!("Executed {:?} (dry_run={})", action, effective_dry_run),
+                        ));
+                    } else {
+                        // Apply remaining inter-step rhythm only when a second GUI action
+                        // arrives faster than the UI settle beat (never sleeps after the last step!).
+                        if !effective_dry_run
+                            && let Some((prev_at, min_gap_ms)) = pending_inter_step_gap.take()
+                        {
+                            let needed =
+                                Duration::from_millis(min_gap_ms).saturating_sub(prev_at.elapsed());
+                            if !needed.is_zero()
+                                && let Some(kind) =
+                                    self.sleep_cancellable(plan_revision, needed).await
+                            {
+                                match kind {
+                                    InterruptKind::Stopped => {
+                                        return Ok(self.finish_stopped(
+                                            session_id,
+                                            step_index,
+                                            total_cost_usd,
+                                            audit_events,
+                                        ));
+                                    }
+                                    InterruptKind::Steered => {
+                                        aborted_reason = Some(
+                                                "cancelled remaining streamed steps due to mid-turn steering"
+                                                    .to_string(),
+                                            );
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        let exec_res = if effective_dry_run {
+                            self.platform.execute_action(&action, true).await
+                        } else {
+                            let guard =
+                                || !self.is_stopped() && self.steering.revision() == plan_revision;
+                            let res = self
+                                .platform
+                                .execute_checked(&action, &live_target, &guard)
+                                .await;
+                            self.platform.invalidate_frame_cache();
+                            res
+                        };
+                        if let Err(err) = exec_res {
+                            if self.is_stopped() {
+                                return Ok(self.finish_stopped(
+                                    session_id,
+                                    step_index,
+                                    total_cost_usd,
+                                    audit_events,
+                                ));
+                            }
+                            if self.steering.revision() != plan_revision {
+                                aborted_reason = Some(
+                                    "cancelled remaining streamed steps due to mid-turn steering"
+                                        .to_string(),
+                                );
+                                break;
+                            }
+                            exec_error_streak += 1;
+                            warn!(
+                                %session_id,
+                                streak = exec_error_streak,
+                                error = %err,
+                                "action execution interrupted; returning observation to model for re-planning"
+                            );
+                            audit_events.push(AuditEvent::new(
+                                session_id,
+                                AuditCategory::Error,
+                                format!("Action {:?} interrupted: {err}", action),
+                            ));
+                            if exec_error_streak >= MAX_EXEC_ERROR_STREAK {
+                                let summary = format!(
+                                    "Action repeatedly blocked or interrupted ({MAX_EXEC_ERROR_STREAK} times): {err}"
+                                );
+                                self.notify(AgentState::Error, &summary);
+                                return Ok(self.finalize_report(
+                                    session_id,
+                                    AgentState::Error,
+                                    summary,
+                                    step_index,
+                                    total_cost_usd,
+                                    audit_events,
+                                ));
+                            }
+                            if turn_executed.is_empty() {
+                                turn_executed.push(format!("{action:?} (interrupted)"));
+                            }
+                            aborted_reason = Some(format!(
+                                "action {:?} was interrupted ({err}); inspect the fresh screenshot and live foreground window before continuing",
+                                action
+                            ));
+                            break;
+                        }
+                        exec_error_streak = 0;
+                        turn_dry_run = effective_dry_run;
+                        turn_had_gui_action = true;
+                        loop_detector.record(&action);
+                        turn_executed_actions.push(action.clone());
+                        turn_executed.push(format!("{action:?}"));
+                        step_index += 1;
+                        audit_events.push(AuditEvent::new(
+                            session_id,
+                            AuditCategory::ActionExecuted,
+                            format!("Executed {:?} (dry_run={})", action, effective_dry_run),
+                        ));
+
+                        let gap_ms = match &action {
+                            AgentAction::Click { .. }
+                            | AgentAction::Drag { .. }
+                            | AgentAction::Scroll { .. }
+                            | AgentAction::PressHotkey { .. } => 55,
+                            AgentAction::TypeText { .. } => 45,
+                            AgentAction::OpenApp { .. } => 140,
+                            _ => 0,
+                        };
+                        if !effective_dry_run && gap_ms > 0 {
+                            pending_inter_step_gap = Some((Instant::now(), gap_ms));
+                        }
                     }
                 }
             }
@@ -2257,9 +2661,11 @@ impl SwoopEngine {
 
                     if effective_change {
                         unchanged_streak = 0;
+                        consecutive_missed_clicks = 0;
                         last_missed_click = None;
                     } else if let Some(pt) = turn_last_click {
                         // Only draw a red crosshair + attach 2x crop when truly nothing changed.
+                        consecutive_missed_clicks = consecutive_missed_clicks.saturating_add(1);
                         last_missed_click = Some(pt);
                     }
 
@@ -2490,6 +2896,22 @@ fn serialize_act_step(
         AgentAction::Wait { millis } => {
             Some(serde_json::json!({ "action": "wait", "millis": millis }))
         }
+        AgentAction::Annotate {
+            point,
+            label,
+            duration_ms,
+        } => {
+            let (x, y) = project_model_coord(*point, img_w, img_h, space)?;
+            let (shape, clean_label) = swoop_models::schema::split_annotate_shape_prefix(label);
+            Some(serde_json::json!({
+                "action": "annotate",
+                "x": x,
+                "y": y,
+                "label": clean_label,
+                "shape": shape,
+                "duration_ms": duration_ms
+            }))
+        }
         AgentAction::LookCloser => Some(serde_json::json!({ "action": "look_closer" })),
         _ => None,
     }
@@ -2573,6 +2995,26 @@ fn serialize_turn_call(
             AgentAction::Wait { millis } => {
                 ("wait".to_string(), serde_json::json!({ "millis": millis }))
             }
+            AgentAction::Annotate {
+                point,
+                label,
+                duration_ms,
+            } => {
+                let Some((x, y)) = project_model_coord(*point, img_w, img_h, space) else {
+                    return (None, None);
+                };
+                let (shape, clean_label) = swoop_models::schema::split_annotate_shape_prefix(label);
+                (
+                    "annotate".to_string(),
+                    serde_json::json!({
+                        "x": x,
+                        "y": y,
+                        "label": clean_label,
+                        "shape": shape,
+                        "duration_ms": duration_ms
+                    }),
+                )
+            }
             AgentAction::InvokeTool {
                 server,
                 tool_name,
@@ -2618,8 +3060,9 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 fn format_teach_instruction(step: u32, action: &AgentAction, thought: &str) -> String {
     let action_hint = match action {
         AgentAction::Annotate { label, .. } => {
-            if !label.trim().is_empty() {
-                return format!("第 {step} 步：{}", truncate_chars(label, 72));
+            let (_, clean) = swoop_models::schema::split_annotate_shape_prefix(label);
+            if !clean.trim().is_empty() {
+                return format!("第 {step} 步：{}", truncate_chars(clean, 72));
             }
             "查看此处".to_string()
         }
@@ -4166,5 +4609,534 @@ mod tests {
         assert_eq!(report.steps_taken, 2);
         assert_eq!(platform.inner.recorded_actions().len(), 2);
         assert_eq!(*capture_events.lock().unwrap(), vec![true, false]);
+    }
+
+    #[tokio::test]
+    async fn confirmation_handler_approves_single_action_and_continues_task() {
+        let platform = Arc::new(MockPlatform::default());
+        platform.set_foreground("chrome.exe", "订单付款确认 - 商城");
+
+        let prompts = Arc::new(AtomicUsize::new(0));
+        let prompts_cb = prompts.clone();
+        let handler: ConfirmationHandler = Arc::new(move |req| {
+            prompts_cb.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(req.risk, RiskLevel::High);
+            assert_eq!(req.foreground_title.as_deref(), Some("订单付款确认 - 商城"));
+            Box::pin(async move { ConfirmationDecision::Approve })
+        });
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        struct TwoHighRiskStepsModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl OperatorModel for TwoHighRiskStepsModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, _req: &PlanRequest) -> Result<PlanResponse> {
+                match self.calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => Ok(PlanResponse {
+                        thought: "click pay and confirm".into(),
+                        actions: vec![
+                            AgentAction::Click {
+                                point: NormalizedPoint { x: 0.5, y: 0.5 },
+                                button: MouseButton::Left,
+                                double: false,
+                            },
+                            AgentAction::Click {
+                                point: NormalizedPoint { x: 0.6, y: 0.5 },
+                                button: MouseButton::Left,
+                                double: false,
+                            },
+                        ],
+                        estimated_cost_usd: 0.0,
+                    }),
+                    _ => Ok(PlanResponse {
+                        thought: "all done".into(),
+                        actions: vec![AgentAction::Finish {
+                            summary: "付款已确认并继续完成".into(),
+                        }],
+                        estimated_cost_usd: 0.0,
+                    }),
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            platform.clone(),
+            Arc::new(TwoHighRiskStepsModel {
+                profile: test_profile("confirm-approve"),
+                calls,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_confirmation_handler(handler);
+
+        let report = engine
+            .run_task(
+                "确认支付",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert_eq!(report.steps_taken, 2);
+        // Each high-risk action requires its own individual confirmation (no blanket bypass).
+        assert_eq!(prompts.load(Ordering::SeqCst), 2);
+        assert_eq!(platform.recorded_actions().len(), 2);
+        assert!(
+            report
+                .audit_events
+                .iter()
+                .any(|e| e.category == AuditCategory::ConfirmationDecision)
+        );
+    }
+
+    #[tokio::test]
+    async fn confirmation_reject_clears_remaining_batch_and_records_history() {
+        let platform = Arc::new(MockPlatform::default());
+        platform.set_foreground("explorer.exe", "删除文件确认");
+
+        let handler: ConfirmationHandler =
+            Arc::new(|_req| Box::pin(async { ConfirmationDecision::Reject }));
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        struct RejectCheckModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl OperatorModel for RejectCheckModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
+                match self.calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => Ok(PlanResponse {
+                        thought: "delete then type".into(),
+                        actions: vec![
+                            AgentAction::PressHotkey {
+                                keys: vec!["shift".into(), "delete".into()],
+                            },
+                            AgentAction::TypeText {
+                                text: "must-not-execute".into(),
+                            },
+                        ],
+                        estimated_cost_usd: 0.0,
+                    }),
+                    _ => {
+                        let last = req.history.last().expect("rejection turn record");
+                        assert!(last.outcome.contains("REJECTED"));
+                        Ok(PlanResponse {
+                            thought: "user rejected, wrap up safely".into(),
+                            actions: vec![AgentAction::Finish {
+                                summary: "用户已拒绝删除，任务安全结束".into(),
+                            }],
+                            estimated_cost_usd: 0.0,
+                        })
+                    }
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            platform.clone(),
+            Arc::new(RejectCheckModel {
+                profile: test_profile("confirm-reject"),
+                calls,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_confirmation_handler(handler);
+
+        let report = engine
+            .run_task(
+                "删除旧文件",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert_eq!(report.steps_taken, 0);
+        assert!(platform.recorded_actions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn confirmation_responds_to_voice_steering_and_double_esc_immediately() {
+        // 1. Voice "确认" via SteeringController approves a pending confirmation handler immediately.
+        let platform = Arc::new(MockPlatform::default());
+        platform.set_foreground("chrome.exe", "Checkout - Store");
+        let steering = Arc::new(SteeringController::new());
+        let steering_bg = steering.clone();
+
+        let pending_handler: ConfirmationHandler = Arc::new(move |_req| {
+            let s = steering_bg.clone();
+            Box::pin(async move {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    s.submit_live_input("确认");
+                });
+                std::future::pending::<ConfirmationDecision>().await
+            })
+        });
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        struct OneConfirmModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl OperatorModel for OneConfirmModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, _req: &PlanRequest) -> Result<PlanResponse> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(PlanResponse {
+                        thought: "click checkout".into(),
+                        actions: vec![AgentAction::Click {
+                            point: NormalizedPoint { x: 0.5, y: 0.5 },
+                            button: MouseButton::Left,
+                            double: false,
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                } else {
+                    Ok(PlanResponse {
+                        thought: "done".into(),
+                        actions: vec![AgentAction::Finish {
+                            summary: "Voice approved".into(),
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            platform.clone(),
+            Arc::new(OneConfirmModel {
+                profile: test_profile("voice-confirm"),
+                calls: calls.clone(),
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_steering(steering)
+        .with_confirmation_handler(pending_handler);
+
+        let report = engine
+            .run_task(
+                "提交订单",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert_eq!(platform.recorded_actions().len(), 1);
+
+        // 2. Double-Esc (`platform.trigger_cancel()`) immediately rejects and stops with Paused.
+        let platform2 = Arc::new(MockPlatform::default());
+        platform2.set_foreground("chrome.exe", "Payment Gateway");
+        let p2_bg = platform2.clone();
+        let esc_handler: ConfirmationHandler = Arc::new(move |_req| {
+            let p = p2_bg.clone();
+            Box::pin(async move {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    p.trigger_cancel();
+                });
+                std::future::pending::<ConfirmationDecision>().await
+            })
+        });
+
+        let engine2 = SwoopEngine::new(
+            platform2.clone(),
+            Arc::new(OneConfirmModel {
+                profile: test_profile("esc-confirm"),
+                calls: Arc::new(AtomicUsize::new(0)),
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_confirmation_handler(esc_handler);
+
+        let report2 = engine2
+            .run_task(
+                "付款",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(report2.final_state, AgentState::Paused);
+        assert!(platform2.recorded_actions().is_empty());
+    }
+
+    #[tokio::test]
+    async fn confirmation_aborts_if_window_or_pixels_change_before_execution() {
+        let make_frame = |color: u8| ScreenFrame {
+            display: DisplayInfo {
+                id: "m".into(),
+                name: "M".into(),
+                bounds: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: 120,
+                    height: 120,
+                },
+                scale_factor: 1.0,
+                is_primary: true,
+            },
+            width: 120,
+            height: 120,
+            bytes: vec![color; 120 * 120 * 4],
+            format: FrameFormat::RawBgra,
+        };
+
+        // Subcase A: target pixels change during confirmation.
+        let platform = Arc::new(MockPlatform::default());
+        platform.set_foreground("chrome.exe", "付款确认");
+        platform.set_frame(make_frame(40));
+        let p_cb = platform.clone();
+        let mutated_frame = make_frame(230);
+
+        let handler: ConfirmationHandler = Arc::new(move |_req| {
+            p_cb.set_frame(mutated_frame.clone());
+            Box::pin(async { ConfirmationDecision::Approve })
+        });
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        struct AbortAfterChangeModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl OperatorModel for AbortAfterChangeModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
+                if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(PlanResponse {
+                        thought: "click pay".into(),
+                        actions: vec![AgentAction::Click {
+                            point: NormalizedPoint { x: 0.5, y: 0.5 },
+                            button: MouseButton::Left,
+                            double: false,
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                } else {
+                    assert!(
+                        req.history
+                            .last()
+                            .is_some_and(|t| t.outcome.contains("changed during confirmation"))
+                    );
+                    Ok(PlanResponse {
+                        thought: "re-observed".into(),
+                        actions: vec![AgentAction::Finish {
+                            summary: "Safely aborted stale confirmed click".into(),
+                        }],
+                        estimated_cost_usd: 0.0,
+                    })
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            platform.clone(),
+            Arc::new(AbortAfterChangeModel {
+                profile: test_profile("pixel-shift-confirm"),
+                calls,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_confirmation_handler(handler);
+
+        let report = engine
+            .run_task(
+                "点击付款",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.final_state, AgentState::Idle);
+        assert!(platform.recorded_actions().is_empty());
+        assert!(
+            report
+                .audit_events
+                .iter()
+                .any(|e| e.category == AuditCategory::PolicyBlocked)
+        );
+    }
+
+    #[tokio::test]
+    async fn dynamic_tool_router_mounts_uia_temporarily_after_missed_clicks() {
+        struct DummyLocalProvider {
+            server: &'static str,
+            tool: &'static str,
+        }
+        #[async_trait]
+        impl ToolProvider for DummyLocalProvider {
+            async fn list_tools(&self) -> Result<Vec<ToolDescriptor>> {
+                Ok(vec![ToolDescriptor {
+                    server: self.server.into(),
+                    name: self.tool.into(),
+                    description: "dummy".into(),
+                    input_schema: serde_json::json!({ "type": "object" }),
+                }])
+            }
+            async fn call_tool(&self, _name: &str, _args: serde_json::Value) -> Result<ToolOutput> {
+                Ok(ToolOutput {
+                    success: true,
+                    message: "ok".into(),
+                    payload: None,
+                })
+            }
+        }
+
+        let mut registry = ToolRegistry::new();
+        registry.register(
+            "filesystem",
+            Arc::new(DummyLocalProvider {
+                server: "filesystem",
+                tool: "list_dir",
+            }),
+        );
+        registry.register(
+            "uia",
+            Arc::new(DummyLocalProvider {
+                server: "uia",
+                tool: "list_controls",
+            }),
+        );
+
+        let frame = ScreenFrame {
+            display: DisplayInfo {
+                id: "m".into(),
+                name: "M".into(),
+                bounds: ScreenRect {
+                    x: 0,
+                    y: 0,
+                    width: 200,
+                    height: 200,
+                },
+                scale_factor: 1.0,
+                is_primary: true,
+            },
+            width: 200,
+            height: 200,
+            bytes: vec![100u8; 200 * 200 * 4],
+            format: FrameFormat::RawBgra,
+        };
+        let platform = Arc::new(MockPlatform::default());
+        platform.set_frame(frame);
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        struct MissTwiceCheckUiaModel {
+            profile: ModelProfile,
+            calls: Arc<AtomicUsize>,
+        }
+        #[async_trait]
+        impl OperatorModel for MissTwiceCheckUiaModel {
+            fn profile(&self) -> &ModelProfile {
+                &self.profile
+            }
+            async fn plan(&self, req: &PlanRequest) -> Result<PlanResponse> {
+                match self.calls.fetch_add(1, Ordering::SeqCst) {
+                    0 => {
+                        assert!(
+                            req.tool_descriptors.is_empty(),
+                            "pure visual task must start with lean toolset"
+                        );
+                        Ok(PlanResponse {
+                            thought: "miss 1".into(),
+                            actions: vec![AgentAction::Click {
+                                point: NormalizedPoint { x: 0.2, y: 0.2 },
+                                button: MouseButton::Left,
+                                double: false,
+                            }],
+                            estimated_cost_usd: 0.0,
+                        })
+                    }
+                    1 => {
+                        assert!(req.tool_descriptors.is_empty());
+                        Ok(PlanResponse {
+                            thought: "miss 2".into(),
+                            actions: vec![AgentAction::Click {
+                                point: NormalizedPoint { x: 0.3, y: 0.3 },
+                                button: MouseButton::Left,
+                                double: false,
+                            }],
+                            estimated_cost_usd: 0.0,
+                        })
+                    }
+                    _ => {
+                        assert!(
+                            req.tool_descriptors.iter().any(|t| t.server == "uia"),
+                            "two consecutive ineffective clicks must auto-mount uia"
+                        );
+                        assert!(
+                            !req.tool_descriptors
+                                .iter()
+                                .any(|t| t.server == "filesystem"),
+                            "unrelated filesystem server must stay unmounted"
+                        );
+                        Ok(PlanResponse {
+                            thought: "found via uia".into(),
+                            actions: vec![AgentAction::Finish {
+                                summary: "Mounted UIA dynamically".into(),
+                            }],
+                            estimated_cost_usd: 0.0,
+                        })
+                    }
+                }
+            }
+        }
+
+        let engine = SwoopEngine::new(
+            platform,
+            Arc::new(MissTwiceCheckUiaModel {
+                profile: test_profile("router-uia"),
+                calls,
+            }),
+            PolicyEngine::new(PolicyConfig::default()),
+        )
+        .with_tool_registry(Arc::new(registry));
+
+        let report = engine
+            .run_task(
+                "点击那个小按钮",
+                RunOptions {
+                    dry_run: false,
+                    verify_before_click: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.final_state, AgentState::Idle);
     }
 }
