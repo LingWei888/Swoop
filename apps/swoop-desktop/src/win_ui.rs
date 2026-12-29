@@ -10,35 +10,38 @@ use crate::command_box;
 use crate::control_center;
 use crate::i18n::{Lang, native_strings, resolve_language};
 use crate::live_collaboration::{LiveCollaboration, MicrophoneLease};
-use crate::overlay::OverlayHandle;
+use crate::overlay::{ConfirmPromptHandle, MarkShape, OverlayHandle, parse_mark_shape_and_label};
 use crate::theme::{
     ResolvedTheme, butterfly_rgba_256, load_butterfly_icons, resolve_theme, scale_dip,
 };
 use anyhow::{Context, Result};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use swoop_core::{AgentState, RunOptions, SwoopEngine, TeachEvent};
+use swoop_core::{
+    AgentState, ConfirmationDecision, ConfirmationHandler, ConfirmationRequest, RunOptions,
+    SwoopEngine, TeachEvent,
+};
 use swoop_models::{
     AimHook, FailoverOperatorModel, MockOperatorModel, OperatorModel, build_operator_model_arc,
     chatgpt_oauth_status,
 };
 use swoop_platform::{PlatformBackend, default_platform, register_platform_tools};
-use swoop_policy::{PolicyConfig, PolicyEngine};
+use swoop_policy::{PolicyConfig, PolicyEngine, RiskLevel};
 use swoop_storage::{
     SessionRecord, SqliteStore, StoredPolicyConfig, SwoopConfig, VoiceConfig, default_data_dir,
     default_secret_vault, resolve_secret,
 };
 use swoop_tools::{
-    AgentAction, BrowserHelperProvider, ToolRegistry, load_skills, match_skill,
-    register_core_builtin_tools,
+    AgentAction, ToolRegistry, load_skills, match_skill, register_core_builtin_tools,
 };
-use swoop_vision::PrivacyMaskConfig;
+use swoop_vision::{AnnotationTracker, NormalizedPoint, PrivacyMaskConfig, TrackUpdate};
 use swoop_voice::{
     LocalVad, RealtimeVoiceEvent, RealtimeVoiceProtocol, RealtimeVoiceSession, SpeechSegment,
     SteeringController, SystemSpeechRecognizer, UniversalTranscriber, VoiceProtocol,
-    record_pcm16_while_streaming, record_pcm16_while_with_segments,
+    parse_confirmation, record_pcm16_while_streaming, record_pcm16_while_with_segments,
 };
 use tracing::{error, info, warn};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -328,11 +331,199 @@ struct FlightAnim {
     arrived: bool,
 }
 
+struct AnnotationTrackerState {
+    tracker: AnnotationTracker,
+    expiries: HashMap<u64, Instant>,
+}
+
+/// Event-driven local visual tracker keeping active overlay annotations pinned across
+/// scrolling and window movement at ~50ms cadence, with strictly zero idle CPU overhead.
+#[derive(Clone)]
+struct AnnotationTrackerService {
+    inner: Arc<Mutex<AnnotationTrackerState>>,
+    wake: Arc<tokio::sync::Notify>,
+    platform: Arc<dyn PlatformBackend>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl AnnotationTrackerService {
+    fn spawn(
+        runtime: tokio::runtime::Handle,
+        platform: Arc<dyn PlatformBackend>,
+        overlay: OverlayHandle,
+    ) -> Self {
+        let inner = Arc::new(Mutex::new(AnnotationTrackerState {
+            tracker: AnnotationTracker::new(),
+            expiries: HashMap::new(),
+        }));
+        let wake = Arc::new(tokio::sync::Notify::new());
+
+        let loop_inner = inner.clone();
+        let loop_wake = wake.clone();
+        let loop_platform = platform.clone();
+        let loop_overlay = overlay;
+        runtime.spawn(async move {
+            loop {
+                let has_work = {
+                    let now = Instant::now();
+                    loop_inner
+                        .lock()
+                        .map(|mut st| {
+                            let expired: Vec<u64> = st
+                                .expiries
+                                .iter()
+                                .filter_map(|(&id, &exp)| (exp <= now).then_some(id))
+                                .collect();
+                            for id in expired {
+                                st.expiries.remove(&id);
+                                st.tracker.untrack(id);
+                            }
+                            !st.expiries.is_empty()
+                        })
+                        .unwrap_or(false)
+                };
+
+                if !has_work {
+                    // Zero CPU overhead when no tracked annotations are active.
+                    loop_wake.notified().await;
+                    continue;
+                }
+
+                let mut ticker = tokio::time::interval(Duration::from_millis(50));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                ticker.tick().await;
+
+                loop {
+                    ticker.tick().await;
+                    let still_active = {
+                        let now = Instant::now();
+                        loop_inner
+                            .lock()
+                            .map(|mut st| {
+                                if !loop_overlay.has_active_marks() {
+                                    st.expiries.clear();
+                                    st.tracker.clear();
+                                    return false;
+                                }
+                                let expired: Vec<u64> = st
+                                    .expiries
+                                    .iter()
+                                    .filter_map(|(&id, &exp)| (exp <= now).then_some(id))
+                                    .collect();
+                                for id in expired {
+                                    st.expiries.remove(&id);
+                                    st.tracker.untrack(id);
+                                }
+                                !st.expiries.is_empty()
+                            })
+                            .unwrap_or(false)
+                    };
+                    if !still_active {
+                        break;
+                    }
+
+                    let Ok(raw_frame) = loop_platform.capture_primary_cached(35).await else {
+                        continue;
+                    };
+                    let Ok(frame) = raw_frame.into_comparable() else {
+                        continue;
+                    };
+                    let inner_for_block = loop_inner.clone();
+                    let updates = tokio::task::spawn_blocking(move || {
+                        inner_for_block
+                            .lock()
+                            .map(|mut st| st.tracker.update(&frame))
+                            .unwrap_or_default()
+                    })
+                    .await
+                    .unwrap_or_default();
+
+                    for upd in updates {
+                        match upd {
+                            TrackUpdate::Moved { id, point, .. } => {
+                                if !loop_overlay.update_mark_point(id, point)
+                                    && let Ok(mut st) = loop_inner.lock()
+                                {
+                                    st.expiries.remove(&id);
+                                    st.tracker.untrack(id);
+                                }
+                            }
+                            TrackUpdate::Lost { id } => {
+                                if let Ok(mut st) = loop_inner.lock() {
+                                    st.expiries.remove(&id);
+                                    st.tracker.untrack(id);
+                                }
+                                loop_overlay.fade_out_mark(id, 220);
+                            }
+                            TrackUpdate::Still { .. } => {}
+                        }
+                    }
+                }
+            }
+        });
+
+        Self {
+            inner,
+            wake,
+            platform,
+            runtime,
+        }
+    }
+
+    /// Capture a baseline frame and register mark `id` for ~50ms local scroll tracking.
+    fn track_mark(&self, id: u64, point: NormalizedPoint, duration_ms: u64) {
+        if id == 0 {
+            return;
+        }
+        let inner = self.inner.clone();
+        let wake = self.wake.clone();
+        let platform = self.platform.clone();
+        let expires_at = Instant::now() + Duration::from_millis(duration_ms.clamp(500, 180_000));
+        self.runtime.spawn(async move {
+            let Ok(raw) = platform.capture_primary_cached(40).await else {
+                return;
+            };
+            let Ok(frame) = raw.into_comparable() else {
+                return;
+            };
+            if let Ok(mut st) = inner.lock()
+                && st.tracker.track(id, &frame, point)
+            {
+                st.expiries.insert(id, expires_at);
+                wake.notify_one();
+            }
+        });
+    }
+
+    /// Clear all tracked annotations immediately so the tracking loop returns to zero-CPU sleep.
+    fn clear(&self) {
+        if let Ok(mut st) = self.inner.lock() {
+            st.expiries.clear();
+            st.tracker.clear();
+        }
+    }
+}
+
+fn format_confirm_title(req: &ConfirmationRequest) -> String {
+    match &req.action {
+        AgentAction::Click { double: true, .. } => "确认双击操作".into(),
+        AgentAction::Click { .. } => "确认点击操作".into(),
+        AgentAction::PressHotkey { keys } => format!("确认快捷键 {}", keys.join("+")),
+        AgentAction::InvokeTool {
+            server, tool_name, ..
+        } => format!("确认工具 {server}:{tool_name}"),
+        AgentAction::TypeText { .. } => "确认输入操作".into(),
+        _ => "高危操作确认".into(),
+    }
+}
+
 struct DesktopUiState {
     hinstance: HINSTANCE,
     ball_hwnd: HWND,
     canvas_px: i32,
     overlay: Option<OverlayHandle>,
+    confirm_prompt: Option<ConfirmPromptHandle>,
+    tracker_service: Option<AnnotationTrackerService>,
     store: Arc<SqliteStore>,
     platform: Arc<dyn PlatformBackend>,
     steering: Arc<SteeringController>,
@@ -503,6 +694,8 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         platform: Arc<dyn PlatformBackend>,
         steering: Arc<SteeringController>,
         overlay: Option<OverlayHandle>,
+        confirm_prompt: Option<ConfirmPromptHandle>,
+        tracker_service: Option<AnnotationTrackerService>,
         runtime: tokio::runtime::Handle,
         agent_state: Arc<AtomicU8>,
         task_running: Arc<AtomicBool>,
@@ -516,6 +709,21 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         let _ = state.store.push_command_history(&trimmed);
 
         if state.task_running.load(Ordering::SeqCst) {
+            if let Some(cp) = &state.confirm_prompt
+                && cp.is_active()
+                && let Some(approved) = parse_confirmation(&trimmed)
+            {
+                cp.resolve(approved);
+                if let Some(ov) = &state.overlay {
+                    let msg = if approved {
+                        "已语音确认，继续执行"
+                    } else {
+                        "已语音取消该高危操作"
+                    };
+                    ov.show_toast(msg, !approved, 2200);
+                }
+                return None;
+            }
             let ev = state.steering.submit_live_input(&trimmed);
             info!(event = ?ev, "forwarded live input to active task steering controller");
             if let Some(ov) = &state.overlay {
@@ -542,6 +750,8 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
             platform: state.platform.clone(),
             steering: state.steering.clone(),
             overlay: state.overlay.clone(),
+            confirm_prompt: state.confirm_prompt.clone(),
+            tracker_service: state.tracker_service.clone(),
             runtime: state.runtime.clone(),
             agent_state: state.agent_state.clone(),
             task_running: state.task_running.clone(),
@@ -556,6 +766,8 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         platform,
         steering,
         overlay,
+        confirm_prompt,
+        tracker_service,
         runtime,
         agent_state,
         task_running,
@@ -601,13 +813,11 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
             data_dir.join("logs"),
         ));
         let mut tool_registry = ToolRegistry::new();
-        // Always register the lightweight 1-parameter `browser__open_url` helper so web services
-        // can be opened directly in the default browser without visual taskbar guessing.
-        tool_registry.register("browser", Arc::new(BrowserHelperProvider));
-        if config.enable_local_tools || matched_skill.is_some() {
-            register_core_builtin_tools(&mut tool_registry);
-            register_platform_tools(&mut tool_registry, platform.clone());
-        }
+        // Register safe local tools (`filesystem`, `table`, `browser`, `desktop`, `uia`) so
+        // `swoop-core`'s intent-aware dynamic tool router can mount only what each turn needs
+        // while keeping pure-GUI turns completely lean.
+        register_core_builtin_tools(&mut tool_registry);
+        register_platform_tools(&mut tool_registry, platform.clone());
 
         let platform_for_obs = platform.clone();
         let platform_for_teach = platform.clone();
@@ -641,8 +851,65 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                 }
             })));
 
+        if let Some(cp) = confirm_prompt.clone() {
+            let ov_confirm = overlay.clone();
+            let confirm_handler: ConfirmationHandler = Arc::new(move |req: ConfirmationRequest| {
+                let cp = cp.clone();
+                let ov = ov_confirm.clone();
+                Box::pin(async move {
+                    let mut anchor = RECT::default();
+                    unsafe {
+                        let _ = GetWindowRect(
+                            HWND(ball_hwnd_raw as *mut core::ffi::c_void),
+                            &mut anchor,
+                        );
+                    }
+                    let (risk_label, is_critical) = match req.risk {
+                        RiskLevel::Critical => ("极高危".to_string(), true),
+                        RiskLevel::High => ("高危".to_string(), false),
+                        RiskLevel::Medium => ("中危".to_string(), false),
+                        RiskLevel::Low => ("确认".to_string(), false),
+                    };
+                    let title = format_confirm_title(&req);
+                    let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+                    cp.show(
+                        anchor,
+                        risk_label,
+                        title,
+                        req.reason.clone(),
+                        is_critical,
+                        tx,
+                    );
+                    if let Some(ov) = &ov {
+                        ov.show_toast(
+                            "检测到高危操作：请在悬浮球旁点击确认或口头回复「确认/取消」",
+                            false,
+                            60_000,
+                        );
+                    }
+
+                    struct DismissOnDrop(ConfirmPromptHandle);
+                    impl Drop for DismissOnDrop {
+                        fn drop(&mut self) {
+                            self.0.dismiss();
+                        }
+                    }
+                    let _dismiss_guard = DismissOnDrop(cp);
+
+                    match tokio::time::timeout(req.timeout, rx).await {
+                        Ok(Ok(true)) => ConfirmationDecision::Approve,
+                        Ok(Ok(false)) => ConfirmationDecision::Reject,
+                        Ok(Err(_)) => ConfirmationDecision::Reject,
+                        Err(_) => ConfirmationDecision::TimedOut,
+                    }
+                })
+            });
+            engine = engine.with_confirmation_handler(confirm_handler);
+        }
+
         if teach_mode {
             let ov_for_teach = overlay.clone();
+            let tracker_for_teach = tracker_service.clone();
             engine = engine.with_teach_observer(Arc::new(move |ev: TeachEvent| match ev {
                 TeachEvent::ShowGuide {
                     action,
@@ -665,7 +932,24 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                             fly_butterfly_and_wait_landing(ball_hwnd_raw, phys.x - 42, phys.y - 36);
                         }
                         if let Some(ov) = &ov_for_teach {
-                            ov.show_teach_mark(pt, instruction, 180_000);
+                            let shaped_label = match &action {
+                                AgentAction::Annotate { label, .. } => {
+                                    let (shape, _) =
+                                        parse_mark_shape_and_label(label, MarkShape::Box);
+                                    match shape {
+                                        MarkShape::Ring => format!("[ring] {instruction}"),
+                                        MarkShape::Box => format!("[box] {instruction}"),
+                                        MarkShape::Arrow => format!("[arrow] {instruction}"),
+                                        MarkShape::Line => format!("[line] {instruction}"),
+                                    }
+                                }
+                                _ => instruction,
+                            };
+                            let mark_id = ov.show_teach_mark(pt, shaped_label, 180_000);
+                            if let Some(ts) = &tracker_for_teach {
+                                ts.clear();
+                                ts.track_mark(mark_id, pt, 180_000);
+                            }
                             ov.show_toast(
                                 "教学指路中：请按高亮框自行操作（双击 Esc 退出）",
                                 false,
@@ -677,12 +961,18 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                     }
                 }
                 TeachEvent::Settling => {
+                    if let Some(ts) = &tracker_for_teach {
+                        ts.clear();
+                    }
                     if let Some(ov) = &ov_for_teach {
                         ov.clear();
                         ov.show_toast("已检测到操作，正在观察界面变化…", false, 2_500);
                     }
                 }
                 TeachEvent::ClearGuide => {
+                    if let Some(ts) = &tracker_for_teach {
+                        ts.clear();
+                    }
                     if let Some(ov) = &ov_for_teach {
                         ov.clear();
                     }
@@ -690,7 +980,31 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
             }));
         } else {
             let ov_for_action = overlay.clone();
+            let tracker_for_action = tracker_service.clone();
             engine = engine.with_action_observer(Arc::new(move |action: &AgentAction| {
+                if let AgentAction::Annotate {
+                    point,
+                    label,
+                    duration_ms,
+                } = action
+                {
+                    let (shape, clean_label) = parse_mark_shape_and_label(label, MarkShape::Ring);
+                    if let Ok(displays) = platform_for_obs.list_displays()
+                        && let Some(primary) = displays.into_iter().next()
+                    {
+                        let phys = primary.to_physical(*point);
+                        dispatch_butterfly_aim(ball_hwnd_raw, phys.x - 42, phys.y - 36);
+                    }
+                    if let Some(ov) = &ov_for_action {
+                        let mark_id =
+                            ov.show_shaped_mark(*point, shape, Some(clean_label), *duration_ms);
+                        if let Some(ts) = &tracker_for_action {
+                            ts.track_mark(mark_id, *point, *duration_ms);
+                        }
+                    }
+                    return;
+                }
+
                 let target_norm = match action {
                     AgentAction::Click { point, .. }
                     | AgentAction::ZoomClick { point, .. }
@@ -709,7 +1023,7 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                         dispatch_butterfly_aim(ball_hwnd_raw, phys.x, phys.y);
                     }
                     if let Some(ov) = &ov_for_action {
-                        ov.show_mark(pt, None, 550);
+                        let _ = ov.show_mark(pt, None, 550);
                     }
                 }
             }));
@@ -781,6 +1095,9 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                     );
                 }
             }
+        }
+        if let Some(cp) = &confirm_prompt {
+            cp.dismiss();
         }
         task_running.store(false, Ordering::SeqCst);
         unsafe {
@@ -1316,6 +1633,10 @@ pub fn run_desktop_ui(runtime: tokio::runtime::Handle) -> Result<()> {
 
         add_or_update_tray_icon(ball_hwnd, hinstance, lang, false)?;
         let overlay = OverlayHandle::create(hinstance);
+        let confirm_prompt = ConfirmPromptHandle::create(hinstance);
+        let tracker_service = overlay
+            .clone()
+            .map(|ov| AnnotationTrackerService::spawn(runtime.clone(), platform.clone(), ov));
 
         spawn_ptt_voice_thread(
             ball_hwnd,
@@ -1330,6 +1651,8 @@ pub fn run_desktop_ui(runtime: tokio::runtime::Handle) -> Result<()> {
                 ball_hwnd,
                 canvas_px,
                 overlay,
+                confirm_prompt,
+                tracker_service,
                 store: store.clone(),
                 platform,
                 steering: Arc::new(SteeringController::new()),
@@ -1573,7 +1896,9 @@ fn rasterize_butterfly_bgra(
     let cos_t = tilt_rad.cos();
     let sin_t = tilt_rad.sin();
 
-    let aura_alpha = if active_work {
+    let aura_alpha = if state_code == 4 {
+        0.28_f32
+    } else if active_work {
         0.24_f32
     } else if hovered {
         0.14_f32
@@ -2144,12 +2469,16 @@ unsafe extern "system" fn ball_wnd_proc(
         }
         WM_STATE_UPDATED => {
             let mut start_flutter = false;
+            let mut dynamic_render = None;
             let mut blit_sprite = None;
             UI_STATE.with(|c| {
                 if let Some(s) = c.borrow().as_ref() {
                     let code = s.agent_state.load(Ordering::SeqCst);
                     if matches!(code, 1..=3) {
                         start_flutter = true;
+                    } else if code == 4 && s.flight.is_none() {
+                        // Show distinct amber aura while waiting for user confirmation.
+                        dynamic_render = Some((s.canvas_px, code, s.theme, s.hovered));
                     } else if s.flight.is_none() {
                         blit_sprite = Some((
                             s.canvas_px,
@@ -2166,6 +2495,10 @@ unsafe extern "system" fn ball_wnd_proc(
                 unsafe {
                     let _ = SetTimer(Some(hwnd), TIMER_FLIGHT_ID, 24, None);
                 }
+            } else if let Some((canvas_px, code, theme, hovered)) = dynamic_render {
+                let bgra =
+                    rasterize_butterfly_bgra(canvas_px, code, theme, hovered, 0.0, 0.0, false);
+                unsafe { blit_layered_bgra(hwnd, canvas_px, &bgra) };
             } else if let Some((canvas_px, sprite)) = blit_sprite {
                 unsafe { blit_layered_bgra(hwnd, canvas_px, &sprite) };
             }
@@ -2327,6 +2660,12 @@ unsafe extern "system" fn ball_wnd_proc(
                     UI_STATE.with(|c| {
                         if let Some(s) = c.borrow().as_ref() {
                             s.platform.trigger_cancel();
+                            if let Some(cp) = &s.confirm_prompt {
+                                cp.dismiss();
+                            }
+                            if let Some(ts) = &s.tracker_service {
+                                ts.clear();
+                            }
                             if let Some(ov) = &s.overlay {
                                 ov.show_toast("已急停当前任务", true, 2400);
                             }
