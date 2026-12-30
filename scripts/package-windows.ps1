@@ -4,9 +4,11 @@
 .EXAMPLE
     .\scripts\package-windows.ps1
     .\scripts\package-windows.ps1 -Toolchain "+1.95"
+    .\scripts\package-windows.ps1 -Toolchain "+1.95" -LiveWebRtc
 #>
 param(
     [string]$Toolchain = "",
+    [switch]$LiveWebRtc,
     [switch]$SkipBuild
 )
 
@@ -23,7 +25,8 @@ if ($CargoToml -match 'version\s*=\s*"([^"]+)"') {
     throw "Could not parse workspace version from Cargo.toml"
 }
 
-$ArtifactName = "Swoop-v$Version-Windows-x64-Portable"
+$EditionSuffix = if ($LiveWebRtc) { "-Live-WebRTC" } else { "" }
+$ArtifactName = "Swoop-v$Version-Windows-x64$EditionSuffix-Portable"
 $DistDir = Join-Path $RepoRoot "dist"
 $StageDir = Join-Path $DistDir $ArtifactName
 $ZipPath = Join-Path $DistDir "$ArtifactName.zip"
@@ -35,9 +38,13 @@ if (-not $SkipBuild) {
 
     $CargoArgs = @()
     if ($Toolchain) { $CargoArgs += $Toolchain }
-    $CargoArgs += @("build", "--workspace", "--release")
-
-    Write-Host "Building Swoop v$Version release binaries (sanitized paths)..." -ForegroundColor Cyan
+    if ($LiveWebRtc) {
+        $CargoArgs += @("build", "--release", "-p", "swoop-cli", "-p", "swoop-desktop", "--features", "swoop-desktop/live-webrtc")
+        Write-Host "Building Swoop v$Version Live-WebRTC release binaries (sanitized paths)..." -ForegroundColor Cyan
+    } else {
+        $CargoArgs += @("build", "--workspace", "--release")
+        Write-Host "Building Swoop v$Version release binaries (sanitized paths)..." -ForegroundColor Cyan
+    }
     & cargo @CargoArgs
     if ($LASTEXITCODE -ne 0) {
         throw "cargo build --release failed with exit code $LASTEXITCODE"
