@@ -14,13 +14,13 @@ use swoop_models::{
 use swoop_platform::{MockPlatform, PlatformBackend, default_platform, register_platform_tools};
 use swoop_policy::{PolicyConfig, PolicyEngine};
 use swoop_storage::{
-    ProviderEntry, SessionRecord, SqliteStore, SwoopConfig, default_data_dir, default_secret_vault,
-    resolve_secret,
+    McpServerEntry, ProviderEntry, SessionRecord, SqliteStore, SwoopConfig, default_data_dir,
+    default_secret_vault, resolve_secret,
 };
 use swoop_telemetry::{JsonlAuditWriter, init_tracing, read_recent_audit_events};
 use swoop_tools::{
-    AgentAction, BrowserHelperProvider, ToolRegistry, load_skills, match_skill,
-    register_core_builtin_tools,
+    AgentAction, BrowserHelperProvider, McpConnectionSpec, ToolRegistry, connect_mcp_server,
+    load_skills, match_skill, probe_mcp_server, register_core_builtin_tools,
 };
 use swoop_vision::PrivacyMaskConfig;
 use swoop_voice::{list_microphones, measure_default_mic_rms};
@@ -67,6 +67,7 @@ async fn main() -> Result<()> {
             run_eval_command(path).await
         }
         Some("skills") => run_skills_command(),
+        Some("mcp") => run_mcp_command(&args[1..]).await,
         Some("audit") => {
             let limit = args
                 .get(1)
@@ -87,7 +88,7 @@ async fn main() -> Result<()> {
         }
         _ => {
             println!(
-                "Swoop CLI v{}\n\nUsage:\n  swoop check [--mock]\n  swoop run [--dry-run | --execute | --teach] [--mock] [--provider <name>] <instruction>\n  swoop login [provider_name]\n  swoop key <set <NAME> <VALUE> | status <NAME> | delete <NAME>>\n  swoop mic\n  swoop probe <base_url> <model_id> <api_key_or_vault_name>\n  swoop eval [scenarios.json]\n  swoop skills\n  swoop audit [limit]\n  swoop history [limit]\n  swoop version",
+                "Swoop CLI v{}\n\nUsage:\n  swoop check [--mock]\n  swoop run [--dry-run | --execute | --teach] [--mock] [--provider <name>] <instruction>\n  swoop login [provider_name]\n  swoop key <set <NAME> <VALUE> | status <NAME> | delete <NAME>>\n  swoop mic\n  swoop probe <base_url> <model_id> <api_key_or_vault_name>\n  swoop eval [scenarios.json]\n  swoop skills\n  swoop mcp <list | add-stdio <name> <cmd> [args...] | add-http <name> <url> [token_key] | import <file.json> | remove <name> | test <name>>\n  swoop audit [limit]\n  swoop history [limit]\n  swoop version",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(())
@@ -184,6 +185,23 @@ fn run_check(use_mock: bool) -> Result<()> {
         sensitive_count
     );
     println!("  Loaded skills     : {}", skills.len());
+    let enabled_mcps = config.mcp_servers.iter().filter(|m| m.enabled).count();
+    println!(
+        "  MCP servers       : {} configured ({} enabled)",
+        config.mcp_servers.len(),
+        enabled_mcps
+    );
+    for m in &config.mcp_servers {
+        let target = if m.transport.eq_ignore_ascii_case("http") {
+            m.url.as_str()
+        } else {
+            m.command.as_str()
+        };
+        println!(
+            "    - {:<16} transport={:<5} enabled={:<5} target={}",
+            m.name, m.transport, m.enabled, target
+        );
+    }
     println!("  Active provider   : {}", config.active_provider);
     for p in &config.providers {
         let has_key = if p.protocol.eq_ignore_ascii_case("chatgpt_oauth") {
@@ -258,9 +276,23 @@ async fn run_task(
 
     let mut tool_registry = ToolRegistry::new();
     tool_registry.register("browser", Arc::new(BrowserHelperProvider));
-    if config.enable_local_tools || matched_skill.is_some() {
-        register_core_builtin_tools(&mut tool_registry);
-        register_platform_tools(&mut tool_registry, platform.clone());
+    register_core_builtin_tools(&mut tool_registry);
+    register_platform_tools(&mut tool_registry, platform.clone());
+
+    // Mount all enabled external MCP servers declared in `config.toml` (fail-soft per server).
+    for entry in config.mcp_servers.iter().filter(|m| m.enabled) {
+        let spec = mcp_entry_to_spec(entry, vault.as_ref());
+        match connect_mcp_server(&spec).await {
+            Ok(provider) => {
+                tool_registry.register(entry.name.clone(), provider);
+            }
+            Err(err) => {
+                eprintln!(
+                    "Warning: MCP server '{}' failed to connect: {err:#}",
+                    entry.name
+                );
+            }
+        }
     }
 
     let engine = SwoopEngine::new(
@@ -269,6 +301,7 @@ async fn run_task(
         PolicyEngine::new(PolicyConfig::default()),
     )
     .with_tool_registry(Arc::new(tool_registry))
+    .with_always_expose_local_tools(config.enable_local_tools)
     .with_audit_writer(audit_writer);
 
     let report = engine
@@ -682,6 +715,190 @@ async fn run_eval_command(path: &str) -> Result<()> {
         );
     }
     Ok(())
+}
+
+fn mcp_entry_to_spec(
+    entry: &McpServerEntry,
+    vault: &dyn swoop_storage::SecretVault,
+) -> McpConnectionSpec {
+    let bearer_token = if entry.token_key_name.trim().is_empty() {
+        None
+    } else {
+        resolve_secret(vault, entry.token_key_name.trim())
+    };
+    let env: Vec<(String, String)> = entry
+        .env
+        .iter()
+        .map(|(k, v)| {
+            let resolved =
+                if let Some(inner) = v.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+                    resolve_secret(vault, inner.trim()).unwrap_or_else(|| v.clone())
+                } else {
+                    v.clone()
+                };
+            (k.clone(), resolved)
+        })
+        .collect();
+    McpConnectionSpec {
+        name: entry.name.clone(),
+        transport: entry.transport.clone(),
+        command: entry.command.clone(),
+        args: entry.args.clone(),
+        env,
+        url: entry.url.clone(),
+        bearer_token,
+        timeout_secs: entry.timeout_secs,
+    }
+}
+
+async fn run_mcp_command(args: &[String]) -> Result<()> {
+    let data_dir = default_data_dir();
+    let cfg_path = data_dir.join("config.toml");
+    let mut config = SwoopConfig::load_or_default(&cfg_path)?;
+    let vault = default_secret_vault(&data_dir);
+
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            if config.mcp_servers.is_empty() {
+                println!(
+                    "No external MCP servers configured yet.\nAdd one via:\n  swoop mcp add-stdio <name> <command> [args...]\n  swoop mcp add-http <name> <url> [token_key_name]\n  swoop mcp import <mcp.json>"
+                );
+                return Ok(());
+            }
+            println!("Configured MCP servers ({}):", config.mcp_servers.len());
+            for m in &config.mcp_servers {
+                let target = if m.transport.eq_ignore_ascii_case("http") {
+                    m.url.clone()
+                } else if m.args.is_empty() {
+                    m.command.clone()
+                } else {
+                    format!("{} {}", m.command, m.args.join(" "))
+                };
+                println!(
+                    "  - {:<16} [{}] enabled={:<5} timeout={}s | {}",
+                    m.name, m.transport, m.enabled, m.timeout_secs, target
+                );
+            }
+            Ok(())
+        }
+        Some("add-stdio") => {
+            let name = args
+                .get(1)
+                .context("usage: swoop mcp add-stdio <name> <command> [args...]")?
+                .trim()
+                .to_string();
+            let command = args
+                .get(2)
+                .context("usage: swoop mcp add-stdio <name> <command> [args...]")?
+                .trim()
+                .to_string();
+            let cmd_args = args.get(3..).unwrap_or_default().to_vec();
+            config
+                .mcp_servers
+                .retain(|m| !m.name.eq_ignore_ascii_case(&name));
+            config.mcp_servers.push(McpServerEntry {
+                name: name.clone(),
+                transport: "stdio".into(),
+                enabled: true,
+                command,
+                args: cmd_args,
+                env: std::collections::BTreeMap::new(),
+                url: String::new(),
+                token_key_name: String::new(),
+                timeout_secs: 20,
+            });
+            config.save(&cfg_path)?;
+            println!("Saved Stdio MCP server '{name}' to {}", cfg_path.display());
+            Ok(())
+        }
+        Some("add-http") => {
+            let name = args
+                .get(1)
+                .context("usage: swoop mcp add-http <name> <url> [token_key_name]")?
+                .trim()
+                .to_string();
+            let url = args
+                .get(2)
+                .context("usage: swoop mcp add-http <name> <url> [token_key_name]")?
+                .trim()
+                .to_string();
+            let token_key_name = args.get(3).cloned().unwrap_or_default();
+            config
+                .mcp_servers
+                .retain(|m| !m.name.eq_ignore_ascii_case(&name));
+            config.mcp_servers.push(McpServerEntry {
+                name: name.clone(),
+                transport: "http".into(),
+                enabled: true,
+                command: String::new(),
+                args: Vec::new(),
+                env: std::collections::BTreeMap::new(),
+                url,
+                token_key_name,
+                timeout_secs: 20,
+            });
+            config.save(&cfg_path)?;
+            println!("Saved HTTP MCP server '{name}' to {}", cfg_path.display());
+            Ok(())
+        }
+        Some("import") => {
+            let file_path = args
+                .get(1)
+                .context("usage: swoop mcp import <mcp_servers.json>")?;
+            let raw = std::fs::read_to_string(file_path)
+                .with_context(|| format!("read MCP JSON file '{file_path}'"))?;
+            let imported = McpServerEntry::parse_mcp_servers_json(&raw)?;
+            let count = imported.len();
+            for entry in imported {
+                config
+                    .mcp_servers
+                    .retain(|m| !m.name.eq_ignore_ascii_case(&entry.name));
+                config.mcp_servers.push(entry);
+            }
+            config.save(&cfg_path)?;
+            println!("Imported {count} MCP server(s) into {}", cfg_path.display());
+            Ok(())
+        }
+        Some("remove" | "delete" | "rm") => {
+            let name = args.get(1).context("usage: swoop mcp remove <name>")?;
+            let before = config.mcp_servers.len();
+            config
+                .mcp_servers
+                .retain(|m| !m.name.eq_ignore_ascii_case(name));
+            if config.mcp_servers.len() == before {
+                bail!("MCP server '{name}' not found");
+            }
+            config.save(&cfg_path)?;
+            println!("Removed MCP server '{name}'");
+            Ok(())
+        }
+        Some("test" | "probe") => {
+            let name = args.get(1).context("usage: swoop mcp test <name>")?;
+            let entry = config
+                .mcp_servers
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(name))
+                .with_context(|| format!("MCP server '{name}' not found in config.toml"))?;
+            let spec = mcp_entry_to_spec(entry, vault.as_ref());
+            let summary = probe_mcp_server(&spec).await?;
+            println!("MCP Probe OK ({} ms):", summary.latency_ms);
+            println!("  Server   : {}", summary.server_title);
+            println!("  Protocol : {}", summary.protocol_version);
+            println!(
+                "  Tools ({}): {}",
+                summary.tool_names.len(),
+                if summary.tool_names.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    summary.tool_names.join(", ")
+                }
+            );
+            Ok(())
+        }
+        Some(other) => bail!(
+            "unknown mcp subcommand '{other}'; expected list | add-stdio | add-http | import | remove | test"
+        ),
+    }
 }
 
 fn run_history(limit: usize) -> Result<()> {
