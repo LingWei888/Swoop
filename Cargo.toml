@@ -27,12 +27,15 @@ authors = ["Swoop Contributors"]
 anyhow = "1.0"
 async-trait = "0.1"
 base64 = "0.23"
+bytes = "1.12"
 chrono = { version = "0.4", features = ["serde"] }
 cpal = "0.18"
 fast_image_resize = "6.2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 jpeg-encoder = { version = "0.7", features = ["simd"] }
+openh264 = "=0.9.9"
+opus = "=0.4.0"
 reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "http2", "json", "multipart"] }
 rusqlite = { version = "0.31", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -44,6 +47,7 @@ toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 uuid = { version = "1.16", features = ["v4", "serde"] }
+webrtc = "=0.17.3"
 webview2-com = "0.39"
 winresource = "0.1"
 windows62 = { package = "windows", version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"] }

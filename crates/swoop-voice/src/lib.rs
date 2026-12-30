@@ -5,6 +5,9 @@
 pub mod audio;
 pub mod keepalive;
 pub mod live_session;
+pub mod live_transport;
+#[cfg(feature = "live-webrtc")]
+pub mod live_webrtc;
 pub mod open_mic_gate;
 pub mod phrases;
 pub mod realtime;
@@ -25,6 +28,16 @@ pub use keepalive::{
 pub use live_session::{
     LIVE_PCM_RATE, LiveSessionAdapter, LiveSessionCapabilities, LiveSessionEvent,
     LiveSessionProvider,
+};
+pub use live_transport::{
+    LiveDecision, LiveStrategy, LiveTransportCapabilities, LiveTransportEvent, LiveTransportKind,
+    MaskedVideoFrame, parse_live_datachannel_event,
+};
+#[cfg(feature = "live-webrtc")]
+pub use live_webrtc::{
+    MaskedFrameSlot, OPUS_PACKET_SAMPLES, WEBRTC_MAX_VIDEO_LONG_EDGE, WEBRTC_VIDEO_BITRATE_BPS,
+    WEBRTC_VIDEO_FPS, WebRtcLiveConfig, WebRtcLiveSession, WebRtcVideoStats,
+    masked_frame_to_even_yuv, webrtc_calls_url,
 };
 pub use open_mic_gate::{
     AddressedDecision, AddressedJudge, AddressedJudgeInput, ConversationTurn,
