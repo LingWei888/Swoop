@@ -39,9 +39,11 @@ use swoop_tools::{
 };
 use swoop_vision::{AnnotationTracker, NormalizedPoint, PrivacyMaskConfig, TrackUpdate};
 use swoop_voice::{
-    LocalVad, RealtimeVoiceEvent, RealtimeVoiceProtocol, RealtimeVoiceSession, SpeechSegment,
-    SteeringController, SystemSpeechRecognizer, UniversalTranscriber, VoiceProtocol,
-    parse_confirmation, record_pcm16_while_streaming, record_pcm16_while_with_segments,
+    GateOutcome, KeepAliveConfig, KeepAliveRealtimeWorker, LocalVad, OpenMicGate,
+    OpenMicGateConfig, RealtimeVoiceEvent, RealtimeVoiceProtocol, SpeechSegment,
+    SteeringController, SteeringEvent, SystemSpeechRecognizer, TARGET_SAMPLE_RATE,
+    UniversalTranscriber, VoiceProtocol, parse_confirmation, record_pcm16_while_streaming,
+    record_pcm16_while_with_segments, stream_microphone_pcm16,
 };
 use tracing::{error, info, warn};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -829,10 +831,25 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         let live_platform = platform.clone();
         let live_steering = steering.clone();
         let privacy_masks = PrivacyMaskConfig::default();
-        let mut engine = SwoopEngine::new(platform, model, PolicyEngine::new(policy_cfg))
+
+        if let Some(gate) = OPEN_MIC_GATE.get() {
+            gate.lock().await.enter_task_running();
+        }
+        if let Ok(active_disp) = platform.active_display() {
+            if let Some(ov) = &overlay {
+                ov.set_display_bounds(active_disp.bounds);
+            }
+            if let Some(cp) = &confirm_prompt {
+                cp.set_display_bounds(active_disp.bounds);
+            }
+        }
+
+        let ov_for_aim = overlay.clone();
+        let mut engine = SwoopEngine::new(platform.clone(), model, PolicyEngine::new(policy_cfg))
             .with_steering(steering)
             .with_privacy_mask(privacy_masks.clone())
             .with_tool_registry(Arc::new(tool_registry))
+            .with_always_expose_local_tools(config.enable_local_tools)
             .with_audit_writer(audit_writer)
             .with_observer(observer)
             .with_user_preferences(user_prefs)
@@ -843,20 +860,29 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                 }
             }))
             .with_aim_observer(AimHook(Arc::new(move |pt| {
-                if let Ok(displays) = platform_for_aim.list_displays()
-                    && let Some(primary) = displays.into_iter().next()
-                {
-                    let phys = primary.to_physical(pt);
+                if let Ok(active_disp) = platform_for_aim.active_display() {
+                    if let Some(ov) = &ov_for_aim {
+                        ov.set_display_bounds(active_disp.bounds);
+                    }
+                    let phys = active_disp.to_physical(pt);
                     dispatch_butterfly_aim(ball_hwnd_raw, phys.x, phys.y);
                 }
             })));
 
         if let Some(cp) = confirm_prompt.clone() {
             let ov_confirm = overlay.clone();
+            let platform_for_confirm = platform.clone();
             let confirm_handler: ConfirmationHandler = Arc::new(move |req: ConfirmationRequest| {
                 let cp = cp.clone();
                 let ov = ov_confirm.clone();
+                let plat = platform_for_confirm.clone();
                 Box::pin(async move {
+                    if let Ok(active_disp) = plat.active_display() {
+                        cp.set_display_bounds(active_disp.bounds);
+                        if let Some(ov) = &ov {
+                            ov.set_display_bounds(active_disp.bounds);
+                        }
+                    }
                     let mut anchor = RECT::default();
                     unsafe {
                         let _ = GetWindowRect(
@@ -924,10 +950,11 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                         _ => None,
                     };
                     if let Some(pt) = target_norm {
-                        if let Ok(displays) = platform_for_teach.list_displays()
-                            && let Some(primary) = displays.into_iter().next()
-                        {
-                            let phys = primary.to_physical(pt);
+                        if let Ok(active_disp) = platform_for_teach.active_display() {
+                            if let Some(ov) = &ov_for_teach {
+                                ov.set_display_bounds(active_disp.bounds);
+                            }
+                            let phys = active_disp.to_physical(pt);
                             // Land beside the highlighted control so the user can click unimpeded.
                             fly_butterfly_and_wait_landing(ball_hwnd_raw, phys.x - 42, phys.y - 36);
                         }
@@ -989,10 +1016,11 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                 } = action
                 {
                     let (shape, clean_label) = parse_mark_shape_and_label(label, MarkShape::Ring);
-                    if let Ok(displays) = platform_for_obs.list_displays()
-                        && let Some(primary) = displays.into_iter().next()
-                    {
-                        let phys = primary.to_physical(*point);
+                    if let Ok(active_disp) = platform_for_obs.active_display() {
+                        if let Some(ov) = &ov_for_action {
+                            ov.set_display_bounds(active_disp.bounds);
+                        }
+                        let phys = active_disp.to_physical(*point);
                         dispatch_butterfly_aim(ball_hwnd_raw, phys.x - 42, phys.y - 36);
                     }
                     if let Some(ov) = &ov_for_action {
@@ -1015,10 +1043,11 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                 };
 
                 if let Some(pt) = target_norm {
-                    if let Ok(displays) = platform_for_obs.list_displays()
-                        && let Some(primary) = displays.into_iter().next()
-                    {
-                        let phys = primary.to_physical(pt);
+                    if let Ok(active_disp) = platform_for_obs.active_display() {
+                        if let Some(ov) = &ov_for_action {
+                            ov.set_display_bounds(active_disp.bounds);
+                        }
+                        let phys = active_disp.to_physical(pt);
                         // Fire-and-forget butterfly aim: never block Tokio worker threads waiting on animation.
                         dispatch_butterfly_aim(ball_hwnd_raw, phys.x, phys.y);
                     }
@@ -1069,6 +1098,11 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                     let is_err = matches!(report.final_state, AgentState::Error);
                     ov.show_toast(report.summary.clone(), is_err, 4800);
                 }
+                if let Some(gate) = OPEN_MIC_GATE.get() {
+                    let mut g = gate.lock().await;
+                    g.record_assistant_reply(&report.summary);
+                    g.enter_standby();
+                }
                 let _ = store.save_session(&SessionRecord {
                     id: report.session_id,
                     instruction,
@@ -1081,6 +1115,9 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                 });
             }
             Err(err) => {
+                if let Some(gate) = OPEN_MIC_GATE.get() {
+                    gate.lock().await.enter_standby();
+                }
                 error!(error = %format!("{err:#}"), "desktop task failed");
                 if let Some(ov) = &overlay {
                     ov.show_toast(format!("执行失败：{err:#}"), true, 6000);
@@ -1224,49 +1261,134 @@ struct RealtimeVoiceRequest {
     protocol: RealtimeVoiceProtocol,
 }
 
+type CachedKeepAliveAsr = (String, Arc<KeepAliveRealtimeWorker>);
+
+static KEEPALIVE_ASR: OnceLock<Mutex<Option<CachedKeepAliveAsr>>> = OnceLock::new();
+static OPEN_MIC_GATE: OnceLock<Arc<tokio::sync::Mutex<OpenMicGate>>> = OnceLock::new();
+static SHARED_STEERING: OnceLock<Arc<SteeringController>> = OnceLock::new();
+static SHARED_TASK_RUNNING: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+static SHARED_PLATFORM: OnceLock<Arc<dyn PlatformBackend>> = OnceLock::new();
+
+fn get_or_spawn_keepalive_asr(request: &RealtimeVoiceRequest) -> Arc<KeepAliveRealtimeWorker> {
+    let key_str = request.api_key.as_deref().unwrap_or_default();
+    let cache_key = format!(
+        "{}|{}|{:?}|{:?}|{}",
+        request.base_url.trim(),
+        request.model.trim(),
+        request.language,
+        request.protocol,
+        key_str.len()
+    );
+    let cell = KEEPALIVE_ASR.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = cell.lock() {
+        if let Some((existing_key, worker)) = guard.as_ref()
+            && *existing_key == cache_key
+            && worker.state() != swoop_voice::KeepAliveState::Shutdown
+        {
+            return worker.clone();
+        }
+        let config = KeepAliveConfig::new(
+            request.base_url.clone(),
+            key_str.to_string(),
+            request.model.clone(),
+            request.language.clone(),
+            request.protocol,
+        );
+        let worker = Arc::new(KeepAliveRealtimeWorker::spawn(config));
+        *guard = Some((cache_key, worker.clone()));
+        return worker;
+    }
+    Arc::new(KeepAliveRealtimeWorker::spawn(KeepAliveConfig::new(
+        request.base_url.clone(),
+        key_str.to_string(),
+        request.model.clone(),
+        request.language.clone(),
+        request.protocol,
+    )))
+}
+
 async fn run_realtime_voice_session(
     request: RealtimeVoiceRequest,
     audio: tokio::sync::mpsc::UnboundedReceiver<Vec<i16>>,
     ball_hwnd_raw: isize,
     overlay: Option<OverlayHandle>,
 ) -> bool {
-    let key = request.api_key.unwrap_or_default();
-    let session = RealtimeVoiceSession::connect(
-        &request.base_url,
-        &key,
-        &request.model,
-        request.language.as_deref(),
-        request.protocol,
-    )
-    .await;
-    let session = match session {
-        Ok(session) => session,
-        Err(err) => {
-            warn!(error = %err, "realtime voice session failed to start");
-            if let Some(ov) = &overlay {
-                ov.show_toast(format!("实时语音连接失败：{err}"), true, 4200);
-            }
-            return false;
-        }
-    };
-
+    let worker = get_or_spawn_keepalive_asr(&request);
     let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
-    let session_task = tokio::spawn(session.run(audio, event_tx));
+    let worker_for_task = worker.clone();
+    let session_task =
+        tokio::spawn(async move { worker_for_task.transcribe_stream(audio, event_tx).await });
+
     let mut received_final = false;
+    let mut speculative_opened_app: Option<String> = None;
+
     while let Some(event) = event_rx.recv().await {
         match event {
             RealtimeVoiceEvent::Partial(text) if !text.is_empty() => {
-                if let Some(ov) = &overlay {
+                if let Some(steering) = SHARED_STEERING.get() {
+                    match steering.submit_partial_speech(&text) {
+                        SteeringEvent::SpeculativeCancelled { trigger, .. } => {
+                            info!(%trigger, "speculative partial speech retracted");
+                            speculative_opened_app = None;
+                            if let Some(ov) = &overlay {
+                                ov.show_toast("已撤回前半句指令", false, 1600);
+                            }
+                        }
+                        SteeringEvent::SpeculativeUpdate { open_utterance, .. } => {
+                            if let Some(ov) = &overlay {
+                                ov.show_toast(format!("识别中：「{open_utterance}」"), false, 1200);
+                            }
+                            let idle = SHARED_TASK_RUNNING
+                                .get()
+                                .is_none_or(|flag| !flag.load(Ordering::SeqCst));
+                            if idle
+                                && speculative_opened_app.is_none()
+                                && let Some(fp) =
+                                    swoop_core::fast_path::match_local_fast_path(&open_utterance)
+                                && let AgentAction::OpenApp { ref app_name } = fp.action
+                                && let Some(plat) = SHARED_PLATFORM.get()
+                            {
+                                let app = app_name.clone();
+                                let action = fp.action.clone();
+                                let plat = plat.clone();
+                                speculative_opened_app = Some(app.clone());
+                                info!(%app, "speculatively opening app while user is still speaking");
+                                if let Some(ov) = &overlay {
+                                    ov.show_toast(format!("抢跑打开：{app}…"), false, 1800);
+                                }
+                                tokio::spawn(async move {
+                                    let _ = plat.execute_action(&action, false).await;
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                } else if let Some(ov) = &overlay {
                     ov.show_toast(format!("识别中：「{text}」"), false, 1200);
                 }
             }
             RealtimeVoiceEvent::Partial(_) => {}
             RealtimeVoiceEvent::Final(text) if !text.is_empty() => {
                 received_final = true;
-                if let Some(ov) = &overlay {
-                    ov.show_toast(format!("听到：「{text}」"), false, 2600);
+                if let Some(steering) = SHARED_STEERING.get() {
+                    let _ = steering.finish_speech(&text);
                 }
-                dispatch_voice_text(ball_hwnd_raw, text);
+                // Avoid re-launching a standalone `open_app` that was already speculatively opened.
+                let already_done = speculative_opened_app.as_ref().is_some_and(|opened| {
+                    swoop_core::fast_path::match_local_fast_path(&text).is_some_and(|fp| {
+                        matches!(&fp.action, AgentAction::OpenApp { app_name } if app_name.eq_ignore_ascii_case(opened))
+                    })
+                });
+                if already_done {
+                    if let Some(ov) = &overlay {
+                        ov.show_toast(format!("已打开：「{text}」"), false, 2200);
+                    }
+                } else {
+                    if let Some(ov) = &overlay {
+                        ov.show_toast(format!("听到：「{text}」"), false, 2600);
+                    }
+                    dispatch_voice_text(ball_hwnd_raw, text);
+                }
             }
             RealtimeVoiceEvent::Final(_) => {}
             RealtimeVoiceEvent::Error(message) => {
@@ -1278,13 +1400,23 @@ async fn run_realtime_voice_session(
         }
     }
     match session_task.await {
-        Ok(Ok(())) => received_final,
+        Ok(Ok(Some(fallback_final))) if !received_final && !fallback_final.trim().is_empty() => {
+            if let Some(steering) = SHARED_STEERING.get() {
+                let _ = steering.finish_speech(&fallback_final);
+            }
+            if let Some(ov) = &overlay {
+                ov.show_toast(format!("听到：「{}」", fallback_final.trim()), false, 2600);
+            }
+            dispatch_voice_text(ball_hwnd_raw, fallback_final.trim().to_string());
+            true
+        }
+        Ok(Ok(_)) => received_final,
         Ok(Err(err)) => {
-            warn!(error = %err, "realtime voice session task failed");
+            warn!(error = %err, "keep-alive realtime voice session failed");
             received_final
         }
         Err(err) => {
-            warn!(error = %err, "realtime voice session task failed");
+            warn!(error = %err, "keep-alive realtime voice task failed");
             received_final
         }
     }
@@ -1545,6 +1677,152 @@ fn spawn_ptt_voice_thread(
         });
 }
 
+fn spawn_open_mic_thread(
+    ball_hwnd: HWND,
+    runtime: tokio::runtime::Handle,
+    overlay: Option<OverlayHandle>,
+    task_running: Arc<AtomicBool>,
+    gate: Arc<tokio::sync::Mutex<OpenMicGate>>,
+) {
+    let ball_hwnd_raw = ball_hwnd.0 as isize;
+    let _ = std::thread::Builder::new()
+        .name("swoop-open-mic".into())
+        .spawn(move || {
+            let is_voice_hotkey_down = || unsafe {
+                (GetAsyncKeyState(VOICE_HOTKEY_VK.load(Ordering::Relaxed)) as u16 & 0x8000) != 0
+            };
+            loop {
+                std::thread::sleep(Duration::from_millis(350));
+                if is_voice_hotkey_down() || task_running.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let data_dir = default_data_dir();
+                let cfg =
+                    SwoopConfig::load_or_default(data_dir.join("config.toml")).unwrap_or_default();
+                if cfg.voice.engine == "disabled" || cfg.voice.mode != "continuous_vad" {
+                    continue;
+                }
+                let Some(_lease) = MicrophoneLease::try_acquire() else {
+                    continue;
+                };
+                let preferred_mic = if cfg.voice.microphone.trim().is_empty() {
+                    None
+                } else {
+                    Some(cfg.voice.microphone.clone())
+                };
+                let voice_cfg = cfg.voice.clone();
+                let (seg_tx, mut seg_rx) = tokio::sync::mpsc::unbounded_channel::<SpeechSegment>();
+                let gate_for_rx = gate.clone();
+                let ov_for_rx = overlay.clone();
+                let data_dir_for_rx = data_dir.clone();
+                let consumer = runtime.spawn(async move {
+                    let voice_lang = if voice_cfg.language.eq_ignore_ascii_case("auto")
+                        || voice_cfg.language.trim().is_empty()
+                    {
+                        None
+                    } else {
+                        Some(voice_cfg.language.clone())
+                    };
+                    let vault = default_secret_vault(&data_dir_for_rx);
+                    let model_client = if voice_cfg.engine == "model"
+                        && let Some(provider) = voice_cfg.find_provider(None)
+                    {
+                        let key = resolve_secret(vault.as_ref(), &provider.key_name);
+                        let endpoint = provider
+                            .detected_endpoint
+                            .clone()
+                            .unwrap_or_else(|| provider.base_url.clone());
+                        let protocol = VoiceProtocol::parse(provider.effective_protocol());
+                        UniversalTranscriber::new(
+                            endpoint,
+                            key,
+                            provider.model_id.clone(),
+                            protocol,
+                            voice_lang.clone(),
+                        )
+                        .ok()
+                    } else {
+                        None
+                    };
+                    let system_client = SystemSpeechRecognizer::new(voice_lang);
+
+                    while let Some(seg) = seg_rx.recv().await {
+                        if seg.duration_ms < 250 || LocalVad::rms(&seg.pcm16) < 0.0015 {
+                            continue;
+                        }
+                        let text_res = tokio::time::timeout(Duration::from_secs(15), async {
+                            if let Some(client) = &model_client {
+                                client.transcribe(&seg).await
+                            } else {
+                                system_client.transcribe(&seg).await
+                            }
+                        })
+                        .await;
+                        let Ok(Ok(raw_text)) = text_res else {
+                            continue;
+                        };
+                        let trimmed = raw_text.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let outcome = gate_for_rx.lock().await.handle_transcript(trimmed).await;
+                        match outcome {
+                            GateOutcome::AcceptedIdle { utterance, .. }
+                            | GateOutcome::Forwarded { utterance, .. }
+                                if !utterance.is_empty() =>
+                            {
+                                if let Some(ov) = &ov_for_rx {
+                                    ov.show_toast(format!("听到：「{utterance}」"), false, 2400);
+                                }
+                                dispatch_voice_text(ball_hwnd_raw, utterance);
+                            }
+                            GateOutcome::Filtered { decision } => {
+                                info!(
+                                    reason = %decision.reason,
+                                    "open-mic gate ignored unaddressed background speech"
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+
+                let mut last_cfg_check = Instant::now();
+                let mut mode_still_open = true;
+                let gate_for_audio = gate.clone();
+                let rt_for_audio = runtime.clone();
+                let _ = stream_microphone_pcm16(
+                    preferred_mic.as_deref(),
+                    TARGET_SAMPLE_RATE,
+                    || {
+                        if is_voice_hotkey_down() || task_running.load(Ordering::SeqCst) {
+                            return false;
+                        }
+                        if last_cfg_check.elapsed() >= Duration::from_secs(2) {
+                            last_cfg_check = Instant::now();
+                            if let Ok(latest) =
+                                SwoopConfig::load_or_default(data_dir.join("config.toml"))
+                            {
+                                mode_still_open = latest.voice.engine != "disabled"
+                                    && latest.voice.mode == "continuous_vad";
+                            }
+                        }
+                        mode_still_open
+                    },
+                    |chunk| {
+                        let maybe_seg = rt_for_audio
+                            .block_on(async { gate_for_audio.lock().await.push_audio(&chunk) });
+                        if let Some(seg) = maybe_seg {
+                            let _ = seg_tx.send(seg);
+                        }
+                    },
+                );
+                drop(seg_tx);
+                let _ = runtime.block_on(consumer);
+            }
+        });
+}
+
 fn to_policy_config(stored: &StoredPolicyConfig) -> PolicyConfig {
     PolicyConfig {
         denied_processes: stored.denied_processes.clone(),
@@ -1638,11 +1916,30 @@ pub fn run_desktop_ui(runtime: tokio::runtime::Handle) -> Result<()> {
             .clone()
             .map(|ov| AnnotationTrackerService::spawn(runtime.clone(), platform.clone(), ov));
 
+        let shared_steering = Arc::new(SteeringController::new());
+        let shared_task_running = Arc::new(AtomicBool::new(false));
+        let _ = SHARED_STEERING.set(shared_steering.clone());
+        let _ = SHARED_TASK_RUNNING.set(shared_task_running.clone());
+        let _ = SHARED_PLATFORM.set(platform.clone());
+
+        let open_mic_gate = Arc::new(tokio::sync::Mutex::new(OpenMicGate::new(
+            OpenMicGateConfig::default().with_standby_duration(Duration::from_secs(45)),
+            shared_steering.clone(),
+        )));
+        let _ = OPEN_MIC_GATE.set(open_mic_gate.clone());
+
         spawn_ptt_voice_thread(
             ball_hwnd,
             runtime.clone(),
             agent_state.clone(),
             overlay.clone(),
+        );
+        spawn_open_mic_thread(
+            ball_hwnd,
+            runtime.clone(),
+            overlay.clone(),
+            shared_task_running.clone(),
+            open_mic_gate,
         );
 
         UI_STATE.with(|cell| {
@@ -1655,10 +1952,10 @@ pub fn run_desktop_ui(runtime: tokio::runtime::Handle) -> Result<()> {
                 tracker_service,
                 store: store.clone(),
                 platform,
-                steering: Arc::new(SteeringController::new()),
+                steering: shared_steering,
                 runtime: runtime.clone(),
                 agent_state,
-                task_running: Arc::new(AtomicBool::new(false)),
+                task_running: shared_task_running,
                 teach_mode,
                 lang,
                 theme,

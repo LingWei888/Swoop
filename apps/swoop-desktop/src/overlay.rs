@@ -11,7 +11,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use swoop_vision::NormalizedPoint;
+use swoop_vision::{NormalizedPoint, ScreenRect};
 use tokio::sync::oneshot;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -107,6 +107,8 @@ struct OverlayState {
     next_mark_id: u64,
     marks: Vec<ActiveMark>,
     toast: Option<ActiveToast>,
+    screen_x: i32,
+    screen_y: i32,
     screen_w: i32,
     screen_h: i32,
     dirty: bool,
@@ -120,6 +122,8 @@ impl Default for OverlayState {
             next_mark_id: 1,
             marks: Vec::new(),
             toast: None,
+            screen_x: 0,
+            screen_y: 0,
             screen_w: 1920,
             screen_h: 1080,
             dirty: false,
@@ -155,6 +159,8 @@ impl OverlayHandle {
                     next_mark_id: 1,
                     marks: Vec::new(),
                     toast: None,
+                    screen_x: 0,
+                    screen_y: 0,
                     screen_w,
                     screen_h,
                     dirty: false,
@@ -196,13 +202,36 @@ impl OverlayHandle {
 
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             // Pre-initialize a 1x1 fully transparent layered surface so showing never flashes gray.
-            render_overlay_region(hwnd, 0, 0, 1, 1, screen_w, screen_h, &[], None);
+            render_overlay_region(hwnd, 0, 0, 1, 1, 0, 0, screen_w, screen_h, &[], None);
             let _ = SetTimer(Some(hwnd), TIMER_EXPIRE_ID, 250, None);
 
             Some(Self {
                 hwnd_raw: hwnd.0 as isize,
                 state,
             })
+        }
+    }
+
+    /// Align overlay coordinates to the currently active monitor's virtual desktop bounds.
+    pub fn set_display_bounds(&self, bounds: ScreenRect) {
+        let mut changed = false;
+        let nw = (bounds.width as i32).max(320);
+        let nh = (bounds.height as i32).max(240);
+        if let Ok(mut guard) = self.state.lock()
+            && (guard.screen_x != bounds.x
+                || guard.screen_y != bounds.y
+                || guard.screen_w != nw
+                || guard.screen_h != nh)
+        {
+            guard.screen_x = bounds.x;
+            guard.screen_y = bounds.y;
+            guard.screen_w = nw;
+            guard.screen_h = nh;
+            guard.dirty = true;
+            changed = true;
+        }
+        if changed {
+            self.notify_refresh();
         }
     }
 
@@ -418,6 +447,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                     if !guard.dirty {
                         return timer_change.map(|ms| {
                             (
+                                guard.screen_x,
+                                guard.screen_y,
                                 guard.screen_w,
                                 guard.screen_h,
                                 Vec::new(),
@@ -434,6 +465,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                     let now_visible = !guard.marks.is_empty() || guard.toast.is_some();
                     guard.visible = now_visible;
                     Some((
+                        guard.screen_x,
+                        guard.screen_y,
                         guard.screen_w,
                         guard.screen_h,
                         guard.marks.clone(),
@@ -446,6 +479,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                 });
 
             if let Some((
+                sx,
+                sy,
                 sw,
                 sh,
                 marks,
@@ -476,6 +511,8 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 ry,
                                 rw,
                                 rh,
+                                sx,
+                                sy,
                                 sw,
                                 sh,
                                 &marks,
@@ -547,6 +584,8 @@ unsafe fn render_overlay_region(
     ry: i32,
     rw: i32,
     rh: i32,
+    sx: i32,
+    sy: i32,
     sw: i32,
     sh: i32,
     marks: &[ActiveMark],
@@ -597,7 +636,10 @@ unsafe fn render_overlay_region(
         unsafe { paint_marks_d2d(mem_dc, rx, ry, rw, rh, sw, sh, marks, toast) };
     }
 
-    let dst_pt = POINT { x: rx, y: ry };
+    let dst_pt = POINT {
+        x: sx + rx,
+        y: sy + ry,
+    };
     let src_pt = POINT { x: 0, y: 0 };
     let sz = SIZE { cx: rw, cy: rh };
     let blend = BLENDFUNCTION {
@@ -1201,6 +1243,8 @@ struct ConfirmCardState {
     active: Option<ActiveConfirmPrompt>,
     hover: ConfirmHover,
     visible: bool,
+    screen_x: i32,
+    screen_y: i32,
     screen_w: i32,
     screen_h: i32,
 }
@@ -1227,6 +1271,8 @@ impl ConfirmPromptHandle {
                     active: None,
                     hover: ConfirmHover::None,
                     visible: false,
+                    screen_x: 0,
+                    screen_y: 0,
                     screen_w,
                     screen_h,
                 }))
@@ -1265,6 +1311,16 @@ impl ConfirmPromptHandle {
                 hwnd_raw: hwnd.0 as isize,
                 state,
             })
+        }
+    }
+
+    /// Align confirmation card clamping bounds to the active display.
+    pub fn set_display_bounds(&self, bounds: ScreenRect) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.screen_x = bounds.x;
+            guard.screen_y = bounds.y;
+            guard.screen_w = (bounds.width as i32).max(320);
+            guard.screen_h = (bounds.height as i32).max(240);
         }
     }
 
@@ -1375,23 +1431,27 @@ fn hit_test_confirm(x: f32, y: f32) -> ConfirmHover {
     }
 }
 
-fn compute_confirm_card_pos(anchor: RECT, sw: i32, sh: i32) -> (i32, i32) {
+fn compute_confirm_card_pos(anchor: RECT, sx: i32, sy: i32, sw: i32, sh: i32) -> (i32, i32) {
     let gap = 10;
     let cx = (anchor.left + anchor.right) / 2;
+    let min_x = sx + 12;
+    let max_x = (sx + sw - CONFIRM_CARD_W - 12).max(min_x);
+    let min_y = sy + 12;
+    let max_y = (sy + sh - CONFIRM_CARD_H - 12).max(min_y);
     // Prefer placing right beside the floating butterfly (right, then left, then below).
-    let x = if anchor.right + gap + CONFIRM_CARD_W <= sw - 12 {
+    let x = if anchor.right + gap + CONFIRM_CARD_W <= sx + sw - 12 {
         anchor.right + gap
-    } else if anchor.left - gap - CONFIRM_CARD_W >= 12 {
+    } else if anchor.left - gap - CONFIRM_CARD_W >= min_x {
         anchor.left - gap - CONFIRM_CARD_W
     } else {
-        (cx - CONFIRM_CARD_W / 2).clamp(12, (sw - CONFIRM_CARD_W - 12).max(12))
+        (cx - CONFIRM_CARD_W / 2).clamp(min_x, max_x)
     };
     let y = if x == anchor.right + gap || x == anchor.left - gap - CONFIRM_CARD_W {
-        (anchor.top - 10).clamp(12, (sh - CONFIRM_CARD_H - 12).max(12))
-    } else if anchor.bottom + gap + CONFIRM_CARD_H <= sh - 12 {
+        (anchor.top - 10).clamp(min_y, max_y)
+    } else if anchor.bottom + gap + CONFIRM_CARD_H <= sy + sh - 12 {
         anchor.bottom + gap
     } else {
-        (anchor.top - gap - CONFIRM_CARD_H).max(12)
+        (anchor.top - gap - CONFIRM_CARD_H).clamp(min_y, max_y)
     };
     (x, y)
 }
@@ -1422,10 +1482,18 @@ unsafe extern "system" fn confirm_wnd_proc(
                             g.hover,
                         )
                     });
-                    (g.screen_w, g.screen_h, was_visible, now_visible, data)
+                    (
+                        g.screen_x,
+                        g.screen_y,
+                        g.screen_w,
+                        g.screen_h,
+                        was_visible,
+                        now_visible,
+                        data,
+                    )
                 });
 
-            if let Some((sw, sh, was_visible, now_visible, data)) = snapshot {
+            if let Some((sx, sy, sw, sh, was_visible, now_visible, data)) = snapshot {
                 unsafe {
                     if !now_visible {
                         if was_visible {
@@ -1434,7 +1502,7 @@ unsafe extern "system" fn confirm_wnd_proc(
                     } else if let Some((anchor, risk_label, title, reason, is_critical, hover)) =
                         data
                     {
-                        let (x, y) = compute_confirm_card_pos(anchor, sw, sh);
+                        let (x, y) = compute_confirm_card_pos(anchor, sx, sy, sw, sh);
                         render_confirm_card(
                             hwnd,
                             x,
