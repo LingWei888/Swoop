@@ -15,6 +15,12 @@ pub fn default_data_dir() -> PathBuf {
     PathBuf::from(".swoop")
 }
 
+/// Default official website homepage URL.
+pub const OFFICIAL_WEBSITE_URL: &str = "https://swoop.autos";
+
+/// Default update manifest endpoint hosted on the official Swoop website.
+pub const DEFAULT_UPDATE_CHECK_URL: &str = "https://swoop.autos/latest.json";
+
 /// Top-level local configuration stored in `config.toml` (never holds plaintext API keys).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SwoopConfig {
@@ -62,6 +68,20 @@ pub struct SwoopConfig {
     /// User-configured external MCP servers (Stdio or HTTP) mounted alongside built-in local tools.
     #[serde(default)]
     pub mcp_servers: Vec<McpServerEntry>,
+    /// Official update manifest JSON endpoint (defaults to `https://swoop.autos/latest.json`).
+    #[serde(default = "default_update_check_url")]
+    pub update_check_url: String,
+    /// Whether Swoop Desktop silently checks for new releases on startup.
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
+}
+
+fn default_update_check_url() -> String {
+    DEFAULT_UPDATE_CHECK_URL.into()
+}
+
+fn default_auto_check_updates() -> bool {
+    true
 }
 
 fn default_language() -> String {
@@ -464,6 +484,8 @@ impl Default for SwoopConfig {
             policy: StoredPolicyConfig::default(),
             voice: VoiceConfig::default(),
             mcp_servers: Vec::new(),
+            update_check_url: default_update_check_url(),
+            auto_check_updates: default_auto_check_updates(),
         }
     }
 }
@@ -534,6 +556,8 @@ key_name = "OPENAI_API_KEY"
         assert!(!cfg.enable_uia_snap);
         assert!(!cfg.enable_local_tools);
         assert!(cfg.mcp_servers.is_empty());
+        assert_eq!(cfg.update_check_url, DEFAULT_UPDATE_CHECK_URL);
+        assert!(cfg.auto_check_updates);
         assert_eq!(cfg.providers[0].coordinate_space, None);
     }
 

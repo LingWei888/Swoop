@@ -8,8 +8,8 @@ pub mod keychain;
 pub mod sqlite;
 
 pub use config::{
-    McpServerEntry, ProviderEntry, StoredPolicyConfig, SwoopConfig, VoiceConfig,
-    VoiceProviderEntry, default_data_dir,
+    DEFAULT_UPDATE_CHECK_URL, McpServerEntry, OFFICIAL_WEBSITE_URL, ProviderEntry,
+    StoredPolicyConfig, SwoopConfig, VoiceConfig, VoiceProviderEntry, default_data_dir,
 };
 #[cfg(target_os = "windows")]
 pub use dpapi::DpapiSecretVault;

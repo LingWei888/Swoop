@@ -5,6 +5,7 @@
 
 pub mod fast_path;
 pub mod tool_router;
+pub mod updater;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};

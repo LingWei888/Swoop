@@ -20,7 +20,7 @@ edition = "2024"
 rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/LingWei888/Swoop"
-homepage = "https://github.com/LingWei888/Swoop"
+homepage = "https://swoop.autos"
 authors = ["Swoop Contributors"]
 
 [workspace.dependencies]
