@@ -59,6 +59,9 @@ pub struct SwoopConfig {
     /// Speech recognition configuration (defaults to OS built-in speech recognition with no API key required).
     #[serde(default)]
     pub voice: VoiceConfig,
+    /// User-configured external MCP servers (Stdio or HTTP) mounted alongside built-in local tools.
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerEntry>,
 }
 
 fn default_language() -> String {
@@ -249,6 +252,161 @@ impl VoiceProviderEntry {
     }
 }
 
+fn default_mcp_transport() -> String {
+    "stdio".into()
+}
+
+fn default_mcp_enabled() -> bool {
+    true
+}
+
+fn default_mcp_timeout_secs() -> u64 {
+    20
+}
+
+/// Configuration for a user-managed external MCP (Model Context Protocol) server.
+///
+/// Secrets are never stored in plaintext inside `config.toml`; HTTP bearer tokens are referenced
+/// via `token_key_name` (looked up from the OS encrypted secret vault or environment variables),
+/// and `env` values may use `${SECRET_NAME}` placeholders resolved from the vault/environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerEntry {
+    /// Unique server name used as the tool namespace (`<name>__<tool>`).
+    pub name: String,
+    /// Transport protocol: `"stdio"` (local child process) or `"http"` (JSON-RPC over HTTP/S).
+    #[serde(default = "default_mcp_transport")]
+    pub transport: String,
+    /// Whether this MCP server is enabled and mounted automatically into tasks.
+    #[serde(default = "default_mcp_enabled")]
+    pub enabled: bool,
+    /// Executable program for `"stdio"` servers (e.g. `"npx"`, `"uvx"`, `"node"`, `"python"`).
+    #[serde(default)]
+    pub command: String,
+    /// Command-line arguments for `"stdio"` servers.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment variables for `"stdio"` servers (`${KEY}` placeholders resolve via vault/env).
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// Endpoint URL for `"http"` MCP servers (e.g. `"http://127.0.0.1:8080/mcp"`).
+    #[serde(default)]
+    pub url: String,
+    /// Optional vault/env key name holding a Bearer token for `"http"` MCP servers.
+    #[serde(default)]
+    pub token_key_name: String,
+    /// Per-call timeout in seconds (clamped to `3..=120`, default `20`).
+    #[serde(default = "default_mcp_timeout_secs")]
+    pub timeout_secs: u64,
+}
+
+impl McpServerEntry {
+    /// Parse standard `{"mcpServers": { "name": { ... } }}` (or bare `{ "name": { ... } }`) JSON
+    /// used across desktop MCP ecosystems into validated [`McpServerEntry`] records.
+    pub fn parse_mcp_servers_json(raw: &str) -> Result<Vec<Self>> {
+        let root: serde_json::Value =
+            serde_json::from_str(raw).context("parse MCP servers JSON")?;
+        let map = root
+            .get("mcpServers")
+            .and_then(serde_json::Value::as_object)
+            .or_else(|| root.as_object())
+            .context("expected JSON object or {\"mcpServers\": {...}}")?;
+
+        let mut out = Vec::with_capacity(map.len());
+        for (name, spec) in map {
+            let clean_name = name.trim().to_string();
+            if clean_name.is_empty() {
+                continue;
+            }
+            let Some(obj) = spec.as_object() else {
+                continue;
+            };
+            let url = obj
+                .get("url")
+                .or_else(|| obj.get("endpoint"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            let command = obj
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            let transport = obj
+                .get("transport")
+                .or_else(|| obj.get("type"))
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| matches!(s.as_str(), "stdio" | "http"))
+                .unwrap_or_else(|| {
+                    if !url.is_empty() && command.is_empty() {
+                        "http".into()
+                    } else {
+                        "stdio".into()
+                    }
+                });
+            let enabled = obj
+                .get("disabled")
+                .and_then(serde_json::Value::as_bool)
+                .map(|d| !d)
+                .or_else(|| obj.get("enabled").and_then(serde_json::Value::as_bool))
+                .unwrap_or(true);
+            let args = obj
+                .get("args")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut env = std::collections::BTreeMap::new();
+            if let Some(env_obj) = obj.get("env").and_then(serde_json::Value::as_object) {
+                for (k, v) in env_obj {
+                    if let Some(val) = v.as_str() {
+                        env.insert(k.clone(), val.to_string());
+                    }
+                }
+            }
+            let token_key_name = obj
+                .get("token_key_name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_string();
+            let timeout_secs = obj
+                .get("timeout_secs")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(default_mcp_timeout_secs())
+                .clamp(3, 120);
+
+            if transport == "http" && url.is_empty() {
+                anyhow::bail!("MCP server '{clean_name}' uses http transport but has no 'url'");
+            }
+            if transport == "stdio" && command.is_empty() {
+                anyhow::bail!(
+                    "MCP server '{clean_name}' uses stdio transport but has no 'command'"
+                );
+            }
+            out.push(Self {
+                name: clean_name,
+                transport,
+                enabled,
+                command,
+                args,
+                env,
+                url,
+                token_key_name,
+                timeout_secs,
+            });
+        }
+        anyhow::ensure!(!out.is_empty(), "no valid MCP server entries found in JSON");
+        Ok(out)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderEntry {
     pub name: String,
@@ -305,6 +463,7 @@ impl Default for SwoopConfig {
             enable_local_tools: false,
             policy: StoredPolicyConfig::default(),
             voice: VoiceConfig::default(),
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -374,6 +533,45 @@ key_name = "OPENAI_API_KEY"
         assert!(cfg.voice.active_provider.is_empty());
         assert!(!cfg.enable_uia_snap);
         assert!(!cfg.enable_local_tools);
+        assert!(cfg.mcp_servers.is_empty());
         assert_eq!(cfg.providers[0].coordinate_space, None);
+    }
+
+    #[test]
+    fn parses_standard_mcp_servers_json_for_stdio_and_http() {
+        let json = r#"{
+            "mcpServers": {
+                "filesystem_extra": {
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/Work"],
+                    "env": { "NODE_ENV": "production" }
+                },
+                "remote_notes": {
+                    "url": "http://127.0.0.1:8787/mcp",
+                    "token_key_name": "NOTES_MCP_TOKEN",
+                    "disabled": true
+                }
+            }
+        }"#;
+        let parsed = McpServerEntry::parse_mcp_servers_json(json).unwrap();
+        assert_eq!(parsed.len(), 2);
+        let fs = parsed
+            .iter()
+            .find(|m| m.name == "filesystem_extra")
+            .unwrap();
+        assert_eq!(fs.transport, "stdio");
+        assert!(fs.enabled);
+        assert_eq!(fs.command, "npx");
+        assert_eq!(fs.args.len(), 3);
+        assert_eq!(
+            fs.env.get("NODE_ENV").map(String::as_str),
+            Some("production")
+        );
+
+        let remote = parsed.iter().find(|m| m.name == "remote_notes").unwrap();
+        assert_eq!(remote.transport, "http");
+        assert!(!remote.enabled);
+        assert_eq!(remote.url, "http://127.0.0.1:8787/mcp");
+        assert_eq!(remote.token_key_name, "NOTES_MCP_TOKEN");
     }
 }

@@ -8,7 +8,10 @@ pub use builtin::{
     BrowserHelperProvider, RestrictedFilesystemProvider, StructuredTableProvider,
     register_core_builtin_tools,
 };
-pub use mcp::{HttpMcpClient, StdioMcpClient, ToolRegistry};
+pub use mcp::{
+    HttpMcpClient, McpClientConfig, McpConnectionSpec, McpProbeSummary, McpRpcError, McpServerInfo,
+    StdioMcpClient, ToolRegistry, connect_mcp_server, probe_mcp_server,
+};
 pub use skills::{SkillDefinition, builtin_skills, load_skills, match_skill};
 
 use anyhow::Result;

@@ -269,6 +269,156 @@ async fn read_bounded_line<R: AsyncRead + Unpin>(
     Ok(Some(line))
 }
 
+/// Build a Tokio stdio child command without flashing a console window on Windows.
+fn build_stdio_command(program: &str, args: &[String]) -> Command {
+    #[cfg(target_os = "windows")]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let prog_lower = program.trim().to_ascii_lowercase();
+        let needs_cmd_shell = matches!(
+            prog_lower.as_str(),
+            "npx" | "npm" | "pnpm" | "yarn" | "bunx"
+        ) || prog_lower.ends_with(".cmd")
+            || prog_lower.ends_with(".bat");
+        let mut cmd = if needs_cmd_shell {
+            let mut c = Command::new("cmd.exe");
+            c.arg("/C").arg(program).args(args);
+            c
+        } else {
+            let mut c = Command::new(program);
+            c.args(args);
+            c
+        };
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut cmd = Command::new(program);
+        cmd.args(args);
+        cmd
+    }
+}
+
+/// Transport-agnostic specification for connecting to an external MCP server.
+#[derive(Debug, Clone)]
+pub struct McpConnectionSpec {
+    pub name: String,
+    pub transport: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub url: String,
+    pub bearer_token: Option<String>,
+    pub timeout_secs: u64,
+}
+
+/// Diagnostic summary returned by [`probe_mcp_server`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpProbeSummary {
+    pub server_name: String,
+    pub protocol_version: String,
+    pub server_title: String,
+    pub tool_names: Vec<String>,
+    pub latency_ms: u64,
+}
+
+/// Connect to an external Stdio or HTTP MCP server and complete the standard initialization handshake.
+pub async fn connect_mcp_server(spec: &McpConnectionSpec) -> Result<Arc<dyn ToolProvider>> {
+    let cfg = McpClientConfig {
+        request_timeout: Duration::from_secs(spec.timeout_secs.clamp(3, 120)),
+        ..McpClientConfig::default()
+    };
+    match spec.transport.trim().to_ascii_lowercase().as_str() {
+        "http" | "https" => {
+            anyhow::ensure!(
+                !spec.url.trim().is_empty(),
+                "HTTP MCP server '{}' has an empty URL",
+                spec.name
+            );
+            let client = HttpMcpClient::with_config(
+                spec.name.clone(),
+                spec.url.trim().to_string(),
+                spec.bearer_token.clone(),
+                cfg,
+            )?;
+            client.initialize().await?;
+            Ok(Arc::new(client))
+        }
+        "stdio" | "" => {
+            anyhow::ensure!(
+                !spec.command.trim().is_empty(),
+                "Stdio MCP server '{}' has an empty command",
+                spec.name
+            );
+            let client = StdioMcpClient::spawn_with_env_and_config(
+                spec.name.clone(),
+                spec.command.trim(),
+                &spec.args,
+                &spec.env,
+                cfg,
+            )
+            .await?;
+            Ok(Arc::new(client))
+        }
+        other => bail!(
+            "unsupported MCP transport '{other}' for server '{}'",
+            spec.name
+        ),
+    }
+}
+
+/// Connect to an MCP server, execute `initialize` + `tools/list`, and return discovered tools & latency.
+pub async fn probe_mcp_server(spec: &McpConnectionSpec) -> Result<McpProbeSummary> {
+    let started = std::time::Instant::now();
+    let cfg = McpClientConfig {
+        request_timeout: Duration::from_secs(spec.timeout_secs.clamp(3, 120)),
+        ..McpClientConfig::default()
+    };
+    let (info, tools) = match spec.transport.trim().to_ascii_lowercase().as_str() {
+        "http" | "https" => {
+            let client = HttpMcpClient::with_config(
+                spec.name.clone(),
+                spec.url.trim().to_string(),
+                spec.bearer_token.clone(),
+                cfg,
+            )?;
+            let info = client.initialize().await?;
+            let tools = client.list_tools().await?;
+            (info, tools)
+        }
+        "stdio" | "" => {
+            let client = StdioMcpClient::spawn_with_env_and_config(
+                spec.name.clone(),
+                spec.command.trim(),
+                &spec.args,
+                &spec.env,
+                cfg,
+            )
+            .await?;
+            let info = client.server_info().clone();
+            let tools = client.list_tools().await?;
+            (info, tools)
+        }
+        other => bail!(
+            "unsupported MCP transport '{other}' for server '{}'",
+            spec.name
+        ),
+    };
+    let server_title = match (&info.server_name, &info.server_version) {
+        (Some(n), Some(v)) => format!("{n} {v}"),
+        (Some(n), None) => n.clone(),
+        _ => spec.name.clone(),
+    };
+    Ok(McpProbeSummary {
+        server_name: spec.name.clone(),
+        protocol_version: info.protocol_version,
+        server_title,
+        tool_names: tools.into_iter().map(|t| t.name).collect(),
+        latency_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
 /// JSON-RPC 2.0 MCP client speaking over a spawned child process's stdin/stdout.
 pub struct StdioMcpClient {
     server_name: String,
@@ -302,9 +452,24 @@ impl StdioMcpClient {
         args: &[String],
         config: McpClientConfig,
     ) -> Result<Self> {
+        Self::spawn_with_env_and_config(server_name, program, args, &[], config).await
+    }
+
+    /// Spawn an MCP server process with custom environment variables, timeout/size limits,
+    /// and zero console window flashing on Windows.
+    pub async fn spawn_with_env_and_config(
+        server_name: impl Into<String>,
+        program: &str,
+        args: &[String],
+        env: &[(String, String)],
+        config: McpClientConfig,
+    ) -> Result<Self> {
         let server_name = server_name.into();
-        let mut child = Command::new(program)
-            .args(args)
+        let mut cmd = build_stdio_command(program, args);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
