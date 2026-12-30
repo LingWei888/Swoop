@@ -1040,16 +1040,163 @@
   .range-wrap { display: flex; align-items: center; gap: 10px; min-width: 190px; }
   input[type="range"] { flex: 1; accent-color: var(--text); }
 
-  /* Skills */
+  /* Skills & MCP */
+  .seg-count {
+    font-family: 'Cascadia Mono', Consolas, monospace;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .seg-btn.active .seg-count {
+    color: var(--text-secondary);
+  }
   .skill-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .skill-card {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 14px 16px;
+    padding: 15px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: background 0.14s ease, border-color 0.14s ease;
   }
-  .skill-steps { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 12px; }
+  .skill-card:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+  }
+  .skill-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .skill-card-title-wrap { min-width: 0; flex: 1; }
+  .skill-card-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--text);
+    line-height: 1.35;
+    margin-bottom: 5px;
+    word-break: break-word;
+  }
+  .skill-card-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .skill-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    margin: -3px -4px 0 0;
+  }
+  .skill-card-desc {
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.5;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .skill-triggers {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .skill-tools {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .skill-card-foot {
+    margin-top: auto;
+    padding-top: 9px;
+    border-top: 1px solid var(--border);
+  }
+  .skill-details summary {
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    color: var(--text-secondary);
+    font-size: 11.5px;
+    font-weight: 520;
+    user-select: none;
+  }
+  .skill-details summary::-webkit-details-marker { display: none; }
+  .skill-details summary svg {
+    width: 12px;
+    height: 12px;
+    transition: transform 0.14s ease;
+    color: var(--muted);
+  }
+  .skill-details[open] summary svg { transform: rotate(90deg); }
+  .skill-details summary:hover { color: var(--text); }
+  .skill-steps { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
   .skill-steps li { margin-bottom: 3px; }
+
+  .mcp-row {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 15px;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    position: relative;
+    transition: background 0.14s ease, border-color 0.14s ease;
+  }
+  .mcp-row:hover {
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+  }
+  .mcp-row.is-active { border-color: var(--border-strong); }
+  .mcp-row:has(.more-menu.open) { z-index: 25; }
+  .mcp-row-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    min-height: 40px;
+  }
+  .mcp-probe-detail {
+    margin-top: 10px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .mcp-probe-detail.is-err { color: var(--danger); }
+  .mcp-tool-chips {
+    margin-top: 6px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .drawer-toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    margin-bottom: 14px;
+  }
+  .drawer-tabs {
+    margin-bottom: 16px;
+  }
 
   /* Workbench analytics */
   .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 18px; }
@@ -1133,7 +1280,7 @@
     .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .analytics-grid { grid-template-columns: 1fr; }
     .skill-grid { grid-template-columns: 1fr; }
-    .provider-row { align-items: flex-start; }
+    .provider-row, .mcp-row-main { align-items: flex-start; }
     .provider-actions { padding-top: 1px; }
     .setting-row { align-items: flex-start; flex-direction: column; gap: 9px; }
     .setting-row > div:last-child, .setting-row > select { width: 100% !important; }
@@ -1460,7 +1607,7 @@
         <button class="nav-item" data-page="skills" type="button">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-            <span class="nav-label" data-i18n="navSkills">Skills &amp; MCP</span>
+            <span class="nav-label" data-i18n="navSkills">Skills / MCP</span>
           </span>
         </button>
         <button class="nav-item" data-page="policy" type="button">
@@ -1492,9 +1639,10 @@
         <span data-i18n="footerCmd">快捷键设置</span>
       </button>
       <div class="footer-divider"></div>
-      <button class="footer-btn" id="btnSidebarSettings" data-page="settings" type="button">
+      <button class="footer-btn" id="btnSidebarSettings" data-page="settings" type="button" style="position:relative;">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
         <span data-i18n="navSettings">设置</span>
+        <span id="settingsUpdateDot" style="display:none;width:7px;height:7px;border-radius:999px;background:#0EA5E9;box-shadow:0 0 0 2px var(--sidebar);flex-shrink:0;"></span>
       </button>
     </div>
   </aside>
@@ -1658,103 +1806,29 @@
         <div class="pagination" id="voicePagination"></div>
       </section>
 
-      <!-- 4. Skills & MCP -->
+      <!-- 4. Skills / MCP -->
       <section class="page" id="page-skills">
-        <div class="card" id="mcpServersCard" style="margin-bottom:16px;">
-          <div class="card-title" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span>MCP 服务器（Model Context Protocol）</span>
-              <span class="pill" id="mcpCountBadge">0 已启用</span>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button class="btn btn-sm" id="btnToggleMcpImport" type="button">导入 JSON</button>
-              <button class="btn btn-primary btn-sm" id="btnToggleMcpForm" type="button">+ 添加 MCP</button>
-            </div>
+        <div class="section-bar">
+          <div class="segmented" id="skillsTabSegment">
+            <button class="seg-btn active" data-skills-tab="skills" type="button">
+              <span data-i18n="tabSkills">Skills 技能</span>
+              <span class="seg-count" id="tabSkillsCount">0</span>
+            </button>
+            <button class="seg-btn" data-skills-tab="mcp" type="button">
+              <span data-i18n="tabMcp">MCP 服务器</span>
+              <span class="seg-count" id="tabMcpCount">0</span>
+            </button>
           </div>
-          <div style="font-size:12px;color:var(--muted);margin-bottom:12px;">
-            外部 MCP 工具将与内置本地工具协同执行（支持 Stdio 子进程与 HTTP/JSON-RPC 2.0，Token 通过 Windows DPAPI 加密保管）。
-          </div>
-
-          <div id="mcpImportBox" style="display:none;margin-bottom:14px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,rgba(128,128,128,0.04));">
-            <div class="field" style="margin-bottom:8px;">
-              <label for="mcpImportTextarea">粘贴标准 <code class="mono">{"mcpServers": {...}}</code> JSON 配置</label>
-              <textarea id="mcpImportTextarea" rows="5" placeholder='{"mcpServers":{"filesystem":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","D:/Work"]}}}' style="font-family:monospace;font-size:12px;"></textarea>
-            </div>
-            <div style="display:flex;justify-content:flex-end;gap:8px;">
-              <button class="btn btn-sm" id="btnCancelMcpImport" type="button">取消</button>
-              <button class="btn btn-primary btn-sm" id="btnDoMcpImport" type="button">解析并导入</button>
-            </div>
-          </div>
-
-          <div id="mcpEditorForm" style="display:none;margin-bottom:14px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,rgba(128,128,128,0.04));">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
-              <strong style="font-size:13px;" id="mcpFormHeading">新增 MCP 服务器</strong>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <button class="btn btn-sm" type="button" data-mcp-preset="filesystem">Filesystem 预设</button>
-                <button class="btn btn-sm" type="button" data-mcp-preset="github">GitHub 预设</button>
-                <button class="btn btn-sm" type="button" data-mcp-preset="playwright">Playwright 预设</button>
-                <button class="btn btn-sm" type="button" data-mcp-preset="http">HTTP 预设</button>
-              </div>
-            </div>
-            <div style="display:grid;grid-template-columns:1fr 140px 100px;gap:10px;margin-bottom:10px;">
-              <div class="field" style="margin:0;">
-                <label for="mcpName">名称（工具前缀）</label>
-                <input id="mcpName" type="text" placeholder="例如 github / notes" />
-              </div>
-              <div class="field" style="margin:0;">
-                <label for="mcpTransport">传输方式</label>
-                <select id="mcpTransport">
-                  <option value="stdio">Stdio（本地进程）</option>
-                  <option value="http">HTTP（远程/本地）</option>
-                </select>
-              </div>
-              <div class="field" style="margin:0;">
-                <label for="mcpTimeout">超时（秒）</label>
-                <input id="mcpTimeout" type="number" min="3" max="120" value="20" />
-              </div>
-            </div>
-            <div id="mcpStdioFields">
-              <div style="display:grid;grid-template-columns:180px 1fr;gap:10px;margin-bottom:10px;">
-                <div class="field" style="margin:0;">
-                  <label for="mcpCommand">启动命令</label>
-                  <input id="mcpCommand" type="text" placeholder="npx / uvx / node" />
-                </div>
-                <div class="field" style="margin:0;">
-                  <label for="mcpArgs">参数（空格分隔或每行一项）</label>
-                  <input id="mcpArgs" type="text" placeholder="-y @modelcontextprotocol/server-filesystem D:/Work" />
-                </div>
-              </div>
-              <div class="field" style="margin-bottom:10px;">
-                <label for="mcpEnv">环境变量（可选，每行 <code class="mono">KEY=VALUE</code>，支持 <code class="mono">${VAULT_KEY}</code>）</label>
-                <textarea id="mcpEnv" rows="2" placeholder="GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_TOKEN}" style="font-family:monospace;font-size:12px;"></textarea>
-              </div>
-            </div>
-            <div id="mcpHttpFields" style="display:none;">
-              <div class="field" style="margin-bottom:10px;">
-                <label for="mcpUrl">HTTP(S) 端点 URL</label>
-                <input id="mcpUrl" type="text" placeholder="http://127.0.0.1:8787/mcp" />
-              </div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
-                <div class="field" style="margin:0;">
-                  <label for="mcpTokenKey">凭据库 Key 名（可选）</label>
-                  <input id="mcpTokenKey" type="text" placeholder="SWOOP_MCP_TOKEN_NOTES" />
-                </div>
-                <div class="field" style="margin:0;">
-                  <label for="mcpBearerToken">Bearer Token（留空保持不变，加密存入 DPAPI）</label>
-                  <input id="mcpBearerToken" type="password" placeholder="可选，绝不写入 config.toml" />
-                </div>
-              </div>
-            </div>
-            <div style="display:flex;justify-content:flex-end;gap:8px;">
-              <button class="btn btn-sm" id="btnCancelMcpForm" type="button">取消</button>
-              <button class="btn btn-primary btn-sm" id="btnSaveMcp" type="button">保存 MCP</button>
-            </div>
-          </div>
-
-          <div id="mcpServersList"></div>
+          <span class="section-count" id="skillsSectionMeta"></span>
         </div>
 
-        <div id="skillsContainer"></div>
+        <div id="skillsPanel">
+          <div id="skillsContainer"></div>
+        </div>
+
+        <div id="mcpPanel" style="display:none;">
+          <div class="provider-list" id="mcpServersList"></div>
+        </div>
       </section>
 
       <!-- 5. Safety Policy -->
@@ -1944,9 +2018,36 @@
             <div class="setting-row">
               <div>
                 <div class="setting-label" data-i18n="aboutVersionLabel">当前版本</div>
-                <div class="setting-desc" data-i18n="aboutVersionDesc">Windows 原生桌面智能操作助手</div>
+                <div class="setting-desc" id="updateStatusDesc" data-i18n="aboutVersionDesc">Windows 原生桌面智能操作助手</div>
               </div>
-              <code class="mono" id="versionTag">v0.1.0</code>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                <code class="mono" id="versionTag">v0.1.0</code>
+                <button class="btn btn-sm" id="btnCheckUpdate" type="button" data-i18n="checkUpdateBtn">检查更新</button>
+              </div>
+            </div>
+            <div class="setting-row" id="updateBannerRow" style="display:none;background:rgba(14,165,233,0.08);border-top:1px solid rgba(14,165,233,0.2);">
+              <div style="min-width:0;flex:1;">
+                <div class="setting-label" id="updateBannerTitle" style="color:#0EA5E9;">发现新版本</div>
+                <div class="setting-desc" id="updateBannerNotes" style="margin-top:4px;white-space:pre-wrap;"></div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+                <button class="btn btn-sm" id="btnOpenChangelog" type="button" data-i18n="viewChangelogBtn">更新日志</button>
+                <button class="btn btn-sm btn-primary" id="btnDownloadUpdate" type="button" data-i18n="downloadUpdateBtn">下载更新</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="autoUpdateLabel">启动时自动检查更新</div>
+                <div class="setting-desc" data-i18n="autoUpdateDesc">通过官方发布源 swoop.autos 静默检测新版本与安全补丁</div>
+              </div>
+              <button class="switch" id="setAutoCheckUpdates" type="button" aria-label="Auto Check Updates"></button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label" data-i18n="websiteLabel">官方网站</div>
+                <div class="setting-desc"><code class="mono" id="websiteUrlText">https://swoop.autos</code></div>
+              </div>
+              <button class="btn btn-sm" id="btnOpenWebsite" type="button" data-i18n="openWebsiteBtn">访问官网</button>
             </div>
             <div class="setting-row">
               <div>
@@ -1983,14 +2084,14 @@
       <label for="providerPreset" data-i18n="quickPresets">供应商类型</label>
       <select id="providerPreset">
         <option value="" data-i18n="choosePreset">选择供应商</option>
-        <option value="chatgpt_oauth">ChatGPT 账号登录</option>
+        <option value="chatgpt_oauth" data-i18n="presetChatGptLogin">ChatGPT 账号登录</option>
         <option value="openai">OpenAI API</option>
         <option value="gemini">Gemini</option>
         <option value="anthropic">Anthropic</option>
         <option value="deepseek">DeepSeek</option>
         <option value="kimi">Kimi</option>
         <option value="ollama">Ollama</option>
-        <option value="custom">自定义兼容</option>
+        <option value="custom" data-i18n="presetCustom">自定义兼容</option>
       </select>
     </div>
     <div class="field">
@@ -2080,7 +2181,7 @@
       <select id="vProto">
         <option value="auto" data-i18n="voiceProtoAuto">自动探测（推荐：自动兼容 Form / Chat Audio / ASR）</option>
         <option value="form">form (/audio/transcriptions — OpenAI / Groq / SiliconFlow / Whisper)</option>
-        <option value="chat_audio">chat_audio (/chat/completions input_audio — Qwen-ASR / 多模态)</option>
+        <option value="chat_audio" data-i18n="voiceProtoChatAudio">chat_audio (/chat/completions input_audio — Qwen-ASR / 多模态)</option>
         <option value="deepseek_asr">deepseek_asr (/v1/tools/asr — DeepSeek ASR)</option>
         <option value="openai_realtime">openai_realtime (WebSocket transcription events)</option>
         <option value="aliyun_realtime">aliyun_realtime (DashScope WebSocket ASR)</option>
@@ -2115,9 +2216,159 @@
 
 <!-- Slide-over Drawer 3: Session usage details -->
 <aside class="drawer" id="detailDrawer" aria-hidden="true">
-  <div class="drawer-head"><h2 id="detailDrawerTitle">会话详情</h2><button class="icon-ghost-btn" id="btnCloseDetailDrawer" type="button">✕</button></div>
+  <div class="drawer-head"><h2 id="detailDrawerTitle" data-i18n="sessionDetailTitle">会话详情</h2><button class="icon-ghost-btn" id="btnCloseDetailDrawer" type="button">✕</button></div>
   <div class="drawer-body" id="detailDrawerBody"></div>
   <div class="drawer-foot"><button class="btn" id="btnCloseDetailDrawerFoot" type="button" data-i18n="close">关闭</button></div>
+</aside>
+
+<!-- Slide-over Drawer 4: Add / Edit Skill -->
+<aside class="drawer" id="skillDrawer" aria-hidden="true">
+  <div class="drawer-head">
+    <h2 id="skillDrawerTitle">添加 Skill</h2>
+    <button class="icon-ghost-btn" id="btnCloseSkillDrawer" type="button">✕</button>
+  </div>
+  <div class="drawer-body">
+    <div class="field" id="skillPresetsWrap">
+      <label data-i18n="skillPresets">一键模板预设</label>
+      <div class="presets">
+        <button class="preset-chip" data-skill-preset="daily_report" type="button" data-i18n="skillPresetReport">日报汇总</button>
+        <button class="preset-chip" data-skill-preset="desktop_tidy" type="button" data-i18n="skillPresetTidy">桌面整理</button>
+        <button class="preset-chip" data-skill-preset="web_research" type="button" data-i18n="skillPresetWeb">网页检索</button>
+        <button class="preset-chip" data-skill-preset="blank" type="button" data-i18n="skillPresetBlank">空白模板</button>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="field">
+        <label for="skName" data-i18n="skillNameLabel">Skill 名称</label>
+        <input id="skName" type="text" placeholder="例如：日报汇总助手" />
+      </div>
+      <div class="field">
+        <label for="skId" data-i18n="skillIdLabel">Skill ID（文件名）</label>
+        <input id="skId" type="text" placeholder="daily-report" style="font-family:'Cascadia Mono',Consolas,monospace;" />
+      </div>
+    </div>
+    <div class="field">
+      <label for="skDesc" data-i18n="skillDescLabel">功能简介</label>
+      <input id="skDesc" type="text" placeholder="简要说明该工作流完成的任务目标" />
+    </div>
+    <div class="field">
+      <label for="skTriggers" data-i18n="skillTriggersLabel">触发关键词（逗号或换行分隔）</label>
+      <input id="skTriggers" type="text" placeholder="日报, 总结今天工作, daily report" />
+      <div class="hint" data-i18n="skillTriggersHint">用户输入命中任意关键词时，会自动激活该 Skill 的执行步骤</div>
+    </div>
+    <div class="field">
+      <label for="skSteps" data-i18n="skillStepsLabel">执行步骤 SOP（每行一步）</label>
+      <textarea id="skSteps" rows="5" placeholder="1. 读取本地工作目录中的今日记录&#10;2. 按完成事项、待办与风险整理成结构化摘要&#10;3. 展示结果并在确认后保存"></textarea>
+    </div>
+    <div class="field">
+      <label for="skTools" data-i18n="skillToolsLabel">推荐工具 / MCP（可选，逗号或换行分隔）</label>
+      <input id="skTools" type="text" placeholder="filesystem:list_dir, filesystem:read_text" style="font-family:'Cascadia Mono',Consolas,monospace;font-size:12px;" />
+    </div>
+    <div class="drawer-toggle-row">
+      <div>
+        <div class="setting-label" style="font-size:12.5px;" data-i18n="skillConfirm">提交前人工确认</div>
+        <div class="setting-desc" style="font-size:11.5px;" data-i18n="skillConfirmDesc">在最终提交、删除或外部发送前弹窗由你确认</div>
+      </div>
+      <button class="switch" id="skConfirm" type="button" aria-label="Require Confirmation"></button>
+    </div>
+    <div class="security-note" data-i18n="skillStorageNote">
+      Skill 将保存为本地 skills 目录下的 .toml 文件并立即生效，可随时编辑或通过「打开 Skills 目录」手动管理。
+    </div>
+  </div>
+  <div class="drawer-foot">
+    <button class="btn" id="btnCancelSkillDrawer" type="button" data-i18n="cancel">取消</button>
+    <button class="btn btn-primary" id="btnSubmitSkill" type="button" data-i18n="saveSkill">保存 Skill</button>
+  </div>
+</aside>
+
+<!-- Slide-over Drawer 5: Add / Edit / Import MCP Server -->
+<aside class="drawer" id="mcpDrawer" aria-hidden="true">
+  <div class="drawer-head">
+    <h2 id="mcpDrawerTitle">添加 MCP 服务器</h2>
+    <button class="icon-ghost-btn" id="btnCloseMcpDrawer" type="button">✕</button>
+  </div>
+  <div class="drawer-body">
+    <div class="drawer-tabs" id="mcpDrawerModeWrap">
+      <div class="segmented" id="mcpDrawerModeSegment">
+        <button class="seg-btn active" data-mcp-drawer-mode="form" type="button" data-i18n="mcpModeForm">表单配置</button>
+        <button class="seg-btn" data-mcp-drawer-mode="json" type="button" data-i18n="mcpModeJson">导入 JSON</button>
+      </div>
+    </div>
+
+    <div id="mcpDrawerFormPane">
+      <div class="field">
+        <label data-i18n="mcpPresets">一键常用 MCP 预设</label>
+        <div class="presets">
+          <button class="preset-chip" type="button" data-mcp-preset="filesystem">Filesystem</button>
+          <button class="preset-chip" type="button" data-mcp-preset="github">GitHub</button>
+          <button class="preset-chip" type="button" data-mcp-preset="playwright">Playwright</button>
+          <button class="preset-chip" type="button" data-mcp-preset="http">HTTP MCP</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="mcpName" data-i18n="mcpNameLabel">名称（工具前缀）</label>
+        <input id="mcpName" type="text" placeholder="例如 github / notes" />
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label for="mcpTransport" data-i18n="mcpTransportLabel">传输方式</label>
+          <select id="mcpTransport">
+            <option value="stdio" data-i18n="mcpTransportStdio">Stdio（本地子进程）</option>
+            <option value="http" data-i18n="mcpTransportHttp">HTTP（远程 / 本地）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="mcpTimeout" data-i18n="mcpTimeoutLabel">超时（秒）</label>
+          <input id="mcpTimeout" type="number" min="3" max="120" value="20" />
+        </div>
+      </div>
+      <div id="mcpStdioFields">
+        <div class="field">
+          <label for="mcpCommand" data-i18n="mcpCommandLabel">启动命令</label>
+          <input id="mcpCommand" type="text" placeholder="npx / uvx / node" style="font-family:'Cascadia Mono',Consolas,monospace;" />
+        </div>
+        <div class="field">
+          <label for="mcpArgs" data-i18n="mcpArgsLabel">启动参数（空格分隔或每行一项）</label>
+          <input id="mcpArgs" type="text" placeholder="-y @modelcontextprotocol/server-filesystem D:/Work" style="font-family:'Cascadia Mono',Consolas,monospace;font-size:12px;" />
+        </div>
+        <div class="field">
+          <label for="mcpEnv" data-i18n="mcpEnvLabel">环境变量（可选，每行 KEY=VALUE，支持 ${VAULT_KEY}）</label>
+          <textarea id="mcpEnv" rows="3" placeholder="GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_TOKEN}"></textarea>
+        </div>
+      </div>
+      <div id="mcpHttpFields" style="display:none;">
+        <div class="field">
+          <label for="mcpUrl" data-i18n="mcpUrlLabel">HTTP(S) 端点 URL</label>
+          <input id="mcpUrl" type="text" placeholder="http://127.0.0.1:8787/mcp" style="font-family:'Cascadia Mono',Consolas,monospace;" />
+        </div>
+        <div class="field">
+          <label for="mcpTokenKey" data-i18n="mcpTokenKeyLabel">凭据库键名（可选）</label>
+          <input id="mcpTokenKey" type="text" placeholder="SWOOP_MCP_TOKEN_NOTES" style="font-family:'Cascadia Mono',Consolas,monospace;" />
+        </div>
+        <div class="field">
+          <label for="mcpBearerToken" data-i18n="mcpBearerLabel">Bearer Token（留空则保持不变）</label>
+          <input id="mcpBearerToken" type="password" placeholder="可选，绝不以明文写入 config.toml" autocomplete="new-password" />
+        </div>
+      </div>
+      <div class="security-note" data-i18n="mcpDpapiNote">
+        外部 MCP 工具将与内置本地工具协同执行（支持 Stdio 子进程与 HTTP/JSON-RPC 2.0）。敏感 Token 通过 Windows DPAPI 加密保管。
+      </div>
+    </div>
+
+    <div id="mcpDrawerJsonPane" style="display:none;">
+      <div class="field">
+        <label for="mcpImportTextarea" data-i18n="mcpImportLabel">粘贴标准 mcpServers JSON 配置</label>
+        <textarea id="mcpImportTextarea" rows="10" placeholder='{"mcpServers":{"filesystem":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","D:/Work"]}}}'></textarea>
+      </div>
+      <div class="security-note" data-i18n="mcpImportHint">
+        兼容 Claude Desktop、Cursor 等标准 {"mcpServers": {...}} 格式，导入后将自动合并至当前配置列表。
+      </div>
+    </div>
+  </div>
+  <div class="drawer-foot">
+    <button class="btn" id="btnCancelMcpDrawer" type="button" data-i18n="cancel">取消</button>
+    <button class="btn btn-primary" id="btnSubmitMcp" type="button" data-i18n="saveMcp">保存 MCP</button>
+  </div>
 </aside>
 
 <div class="toast-stack" id="toastStack"></div>
@@ -2153,7 +2404,7 @@
 const I18N = {
   'zh-CN': {
     navWorkbench: '工作台', navProviders: '模型供应商', navVoice: '语音识别',
-    navSkills: 'Skills', navPolicy: '安全策略', navSessions: '会话与用量', navAudit: '用量与审计',
+    navSkills: 'Skills / MCP', navPolicy: '安全策略', navSessions: '会话与用量', navAudit: '用量与审计',
     navSettings: '设置', footerCmd: '快捷键设置',
     todaySpendPrefix: '今日 ',
     runModeLabel: '运行模式',
@@ -2162,7 +2413,7 @@ const I18N = {
     filterAll: '全部', filterReady: '已就绪', filterLocal: '本地模型', filterChatGPT: 'ChatGPT', filterGemini: 'Gemini', filterDeepSeek: 'DeepSeek', filterKimi: 'Kimi', filterThirdParty: '三方接口',
     filterEmpty: '当前筛选条件下没有匹配的模型供应商。',
     probeNow: '探测当前通道', openCmd: '打开快捷指令',
-    addProvider: '添加供应商', addVoiceModel: '接入语音模型', refresh: '刷新', openSkillsDir: '打开 Skills 目录', fetchModels: '获取模型列表', close: '关闭', choosePreset: '选择供应商类型', shortcutSettingsTitle: '快捷键设置', voiceHotkeyLabel: '语音输入快捷键', voiceHotkeyDesc: '按住快捷键讲话，松开后提交语音', cancelHotkeyLabel: '紧急停止快捷键', cancelHotkeyDesc: '快速连续按两次以中断当前操作',
+    addProvider: '添加供应商', addVoiceModel: '接入语音模型', addSkill: '添加 Skill', addMcp: '添加 MCP', mcpImportJson: '导入 JSON', refresh: '刷新', openSkillsDir: '打开 Skills 目录', fetchModels: '获取模型列表', close: '关闭', choosePreset: '选择供应商类型', shortcutSettingsTitle: '快捷键设置', voiceHotkeyLabel: '语音输入快捷键', voiceHotkeyDesc: '按住快捷键讲话，松开后提交语音', cancelHotkeyLabel: '紧急停止快捷键', cancelHotkeyDesc: '快速连续按两次以中断当前操作',
     wbTodayTokens: '今日估算 Token', wbTodayCost: '今日费用', wbCostFoot: '按本地会话记录汇总', wbSessionCount: '会话数', wbSessionFoot: '最近 30 天', wbActiveChannels: '可用通道', tokenWallTitle: 'Token 消耗活跃墙', tokenWallDesc: '按天查看最近 30 天的估算消耗', modelUsageTitle: '模型消耗排行', less: '少', more: '多', usageTokensLbl: '估算 Token', sessionsHeading: '会话记录与用量明细', sessionExpandHint: '点击行展开详情', sessionStepsTitle: '执行步骤与审计明细', sessionStepsLoading: '正在加载会话步骤列表…', sessionStepsEmpty: '该会话暂无详细步骤日志记录。',
     recentTasks: '最近任务', viewAll: '查看全部',
     keyReady: '已就绪', keyLocal: '本地免密', keyMissing: '未配置密钥',
@@ -2203,7 +2454,34 @@ const I18N = {
     voiceKeyNameLabel: '凭据库键名（本地服务可留空）',
     voiceDpapiNote: '语音模型为完全可选项。保存后可点击「探测」自动识别接口协议并测算延迟；不配置或删除后会自动回退到系统默认语音识别。',
     saveVoiceModel: '保存语音模型', useVoiceModel: '设为激活',
-    emptySkillsTitle: '尚未添加自定义技能', emptySkillsDesc: '你可以在本地 skills 目录放置 .toml 技能模板以复用常见操作流程。',
+    emptySkillsTitle: '尚未添加技能工作流', emptySkillsDesc: '点击「+ 添加 Skill」通过右侧抽屉快速创建可复用的桌面操作 SOP，或在本地 skills 目录管理 .toml 文件。',
+    tabSkills: 'Skills 技能', tabMcp: 'MCP 服务器',
+    skillBuiltin: '内置', skillCustom: '自定义', skillOverridden: '已自定义', skillStepsCount: '个步骤',
+    skillResetDefault: '恢复默认', skillDrawerAddTitle: '添加 Skill', skillDrawerEditTitle: '编辑 Skill',
+    skillPresets: '一键模板预设', skillPresetReport: '日报汇总', skillPresetTidy: '桌面整理', skillPresetWeb: '网页检索', skillPresetBlank: '空白模板',
+    skillNameLabel: 'Skill 名称', skillIdLabel: 'Skill ID（文件名）', skillDescLabel: '功能简介',
+    skillTriggersLabel: '触发关键词（逗号或换行分隔）', skillTriggersHint: '用户输入命中任意关键词时，会自动激活该 Skill 的执行步骤',
+    skillStepsLabel: '执行步骤 SOP（每行一步）', skillToolsLabel: '推荐工具 / MCP（可选，逗号或换行分隔）',
+    skillConfirmDesc: '在最终提交、删除或外部发送前弹窗由你确认',
+    skillStorageNote: 'Skill 将保存为本地 skills 目录下的 .toml 文件并立即生效，可随时编辑或通过「打开 Skills 目录」手动管理。',
+    saveSkill: '保存 Skill', skillRequiredWarn: '请填写 Skill 名称、英文/数字 ID 以及至少一条执行步骤。',
+    mcpDrawerAddTitle: '添加 MCP 服务器', mcpDrawerEditTitle: '编辑 MCP 服务器',
+    mcpModeForm: '表单配置', mcpModeJson: '导入 JSON', mcpPresets: '一键常用 MCP 预设',
+    mcpNameLabel: '名称（工具前缀）', mcpTransportLabel: '传输方式',
+    mcpTransportStdio: 'Stdio（本地子进程）', mcpTransportHttp: 'HTTP（远程 / 本地）',
+    mcpTimeoutLabel: '超时（秒）', mcpCommandLabel: '启动命令', mcpArgsLabel: '启动参数（空格分隔或每行一项）',
+    mcpEnvLabel: '环境变量（可选，每行 KEY=VALUE，支持 ${VAULT_KEY}）',
+    mcpUrlLabel: 'HTTP(S) 端点 URL', mcpTokenKeyLabel: '凭据库键名（可选）', mcpBearerLabel: 'Bearer Token（留空则保持不变）',
+    mcpDpapiNote: '外部 MCP 工具将与内置本地工具协同执行（支持 Stdio 子进程与 HTTP/JSON-RPC 2.0）。敏感 Token 通过 Windows DPAPI 加密保管。',
+    mcpImportLabel: '粘贴标准 mcpServers JSON 配置',
+    mcpImportHint: '兼容 Claude Desktop、Cursor 等标准 {"mcpServers": {...}} 格式，导入后将自动合并至当前配置列表。',
+    saveMcp: '保存 MCP', doMcpImport: '解析并导入',
+    mcpEnabled: '已启用', mcpDisabled: '已停用', mcpTokenReady: 'Token 就绪', mcpTokenMissing: '缺少 Token',
+    mcpTestConn: '测试连通', mcpEmptyTitle: '尚未配置外部 MCP 服务器',
+    mcpEmptyDesc: '通过右侧抽屉添加 Stdio 本地子进程或 HTTP/JSON-RPC 2.0 远程 MCP，或直接粘贴标准 mcpServers JSON 一键导入。',
+    mcpMetaSummary: '已启用 · 支持 Stdio & HTTP',
+    mcpRequiredWarn: '请填写 MCP 名称及启动命令或 HTTP 端点地址。',
+    mcpJsonRequiredWarn: '请先粘贴标准 mcpServers JSON 配置。',
     emptySessions: '暂无历史会话记录。点击桌面悬浮球即可开始第一条指令。',
     emptyAudit: '暂无近期审计事件。',
     skillConfirm: '提交前人工确认',
@@ -2253,13 +2531,23 @@ const I18N = {
     resetBallBtn: '重置悬浮球位置',
     aboutGroupTitle: '关于 Swoop',
     aboutVersionLabel: '当前版本', aboutVersionDesc: 'Windows 原生桌面智能操作助手',
+    checkUpdateBtn: '检查更新', checkingUpdateBtn: '检查中…',
+    downloadUpdateBtn: '下载更新', viewChangelogBtn: '更新日志',
+    autoUpdateLabel: '启动时自动检查更新', autoUpdateDesc: '通过官方发布源 swoop.autos 静默检测新版本与安全补丁',
+    websiteLabel: '官方网站', openWebsiteBtn: '访问官网',
     dataDirLabel: '配置与数据目录', logDirLabel: '运行日志与审计目录',
     openFolder: '打开目录',
-    collapseTip: '收起侧边栏', expandTip: '展开侧边栏'
+    collapseTip: '收起侧边栏', expandTip: '展开侧边栏',
+    presetChatGptLogin: 'ChatGPT 账号登录',
+    voiceProtoChatAudio: 'chat_audio (/chat/completions input_audio — Qwen-ASR / 多模态)',
+    currentChannelFallback: '当前通道',
+    detailCost: '费用', detailSteps: '步数', detailSummary: '摘要', detailTime: '时间', detailStatus: '状态',
+    viewFullDetail: '查看完整详情', sessionDetailTitle: '会话用量详情', usageSummaryGroup: '用量汇总',
+    estTokensRow: '估算 Token', estCostRow: '估算费用', execStepsRow: '执行步数', finalStateRow: '最终状态', execSummaryCard: '执行摘要'
   },
   'en-US': {
     navWorkbench: 'Workbench', navProviders: 'Providers', navVoice: 'Voice',
-    navSkills: 'Skills', navPolicy: 'Policy', navSessions: 'Sessions & Usage', navAudit: 'Usage & Audit',
+    navSkills: 'Skills / MCP', navPolicy: 'Policy', navSessions: 'Sessions & Usage', navAudit: 'Usage & Audit',
     navSettings: 'Settings', footerCmd: 'Shortcuts',
     todaySpendPrefix: 'Today ',
     runModeLabel: 'Run Mode',
@@ -2268,7 +2556,7 @@ const I18N = {
     filterAll: 'All', filterReady: 'Ready', filterLocal: 'Local', filterChatGPT: 'ChatGPT', filterGemini: 'Gemini', filterDeepSeek: 'DeepSeek', filterKimi: 'Kimi', filterThirdParty: 'Third-party',
     filterEmpty: 'No providers match the selected filter.',
     probeNow: 'Probe Active', openCmd: 'Command Palette',
-    addProvider: 'Add Provider', addVoiceModel: 'Add Voice Model', refresh: 'Refresh', openSkillsDir: 'Open Skills Folder', fetchModels: 'Fetch Models', close: 'Close', choosePreset: 'Choose provider', shortcutSettingsTitle: 'Keyboard Shortcuts', voiceHotkeyLabel: 'Push-to-talk key', voiceHotkeyDesc: 'Hold to speak, release to submit', cancelHotkeyLabel: 'Emergency stop key', cancelHotkeyDesc: 'Press twice quickly to stop the current task',
+    addProvider: 'Add Provider', addVoiceModel: 'Add Voice Model', addSkill: 'Add Skill', addMcp: 'Add MCP', mcpImportJson: 'Import JSON', refresh: 'Refresh', openSkillsDir: 'Open Skills Folder', fetchModels: 'Fetch Models', close: 'Close', choosePreset: 'Choose provider', shortcutSettingsTitle: 'Keyboard Shortcuts', voiceHotkeyLabel: 'Push-to-talk key', voiceHotkeyDesc: 'Hold to speak, release to submit', cancelHotkeyLabel: 'Emergency stop key', cancelHotkeyDesc: 'Press twice quickly to stop the current task',
     wbTodayTokens: 'Estimated Tokens Today', wbTodayCost: 'Cost Today', wbCostFoot: 'From local session records', wbSessionCount: 'Sessions', wbSessionFoot: 'Last 30 days', wbActiveChannels: 'Ready Channels', tokenWallTitle: 'Token Activity', tokenWallDesc: 'Estimated daily consumption over the last 30 days', modelUsageTitle: 'Model Usage Ranking', less: 'Less', more: 'More', usageTokensLbl: 'Estimated Tokens', sessionsHeading: 'Sessions and Usage Details', sessionExpandHint: 'Click a row to expand details', sessionStepsTitle: 'Execution Steps & Audit Trail', sessionStepsLoading: 'Loading session steps…', sessionStepsEmpty: 'No detailed step events logged for this session.',
     recentTasks: 'Recent Tasks', viewAll: 'View All',
     keyReady: 'Ready', keyLocal: 'Local', keyMissing: 'Missing Key',
@@ -2309,7 +2597,34 @@ const I18N = {
     voiceKeyNameLabel: 'Vault Key Name (optional for local servers)',
     voiceDpapiNote: 'Voice models are completely optional. Click Probe after saving to auto-detect the protocol & latency; deleting all voice models automatically falls back to Default System Speech.',
     saveVoiceModel: 'Save Voice Model', useVoiceModel: 'Set Active',
-    emptySkillsTitle: 'No Skills Found', emptySkillsDesc: 'Add .toml skill definitions in your local skills folder to reuse desktop workflows.',
+    emptySkillsTitle: 'No Skills Found', emptySkillsDesc: 'Click "+ Add Skill" to create a reusable desktop workflow SOP from the slide-over drawer, or manage .toml files locally.',
+    tabSkills: 'Skills', tabMcp: 'MCP Servers',
+    skillBuiltin: 'Built-in', skillCustom: 'Custom', skillOverridden: 'Customized', skillStepsCount: 'steps',
+    skillResetDefault: 'Reset to default', skillDrawerAddTitle: 'Add Skill', skillDrawerEditTitle: 'Edit Skill',
+    skillPresets: 'Starter Templates', skillPresetReport: 'Daily Report', skillPresetTidy: 'Desktop Tidy', skillPresetWeb: 'Web Research', skillPresetBlank: 'Blank',
+    skillNameLabel: 'Skill Name', skillIdLabel: 'Skill ID (filename)', skillDescLabel: 'Description',
+    skillTriggersLabel: 'Trigger Keywords (comma or newline separated)', skillTriggersHint: 'Automatically activates this skill when an instruction matches any keyword',
+    skillStepsLabel: 'SOP Steps (one step per line)', skillToolsLabel: 'Preferred Tools / MCP (optional, comma or newline separated)',
+    skillConfirmDesc: 'Ask for human confirmation before final submission, deletion, or external actions',
+    skillStorageNote: 'Saved as a .toml file in your local skills folder and active immediately.',
+    saveSkill: 'Save Skill', skillRequiredWarn: 'Skill name, ASCII ID, and at least one step are required.',
+    mcpDrawerAddTitle: 'Add MCP Server', mcpDrawerEditTitle: 'Edit MCP Server',
+    mcpModeForm: 'Form Setup', mcpModeJson: 'Import JSON', mcpPresets: 'Quick MCP Presets',
+    mcpNameLabel: 'Server Name (tool prefix)', mcpTransportLabel: 'Transport',
+    mcpTransportStdio: 'Stdio (Local Subprocess)', mcpTransportHttp: 'HTTP (Remote / Local)',
+    mcpTimeoutLabel: 'Timeout (sec)', mcpCommandLabel: 'Command', mcpArgsLabel: 'Arguments (space or newline separated)',
+    mcpEnvLabel: 'Environment Variables (optional, KEY=VALUE per line, supports ${VAULT_KEY})',
+    mcpUrlLabel: 'HTTP(S) Endpoint URL', mcpTokenKeyLabel: 'Vault Key Name (optional)', mcpBearerLabel: 'Bearer Token (leave blank to keep existing)',
+    mcpDpapiNote: 'External MCP tools run alongside built-in tools (Stdio & HTTP/JSON-RPC 2.0). Tokens are sealed via Windows DPAPI.',
+    mcpImportLabel: 'Paste standard mcpServers JSON',
+    mcpImportHint: 'Compatible with Claude Desktop / Cursor {"mcpServers": {...}} JSON format.',
+    saveMcp: 'Save MCP', doMcpImport: 'Parse & Import',
+    mcpEnabled: 'Enabled', mcpDisabled: 'Disabled', mcpTokenReady: 'Token Ready', mcpTokenMissing: 'Missing Token',
+    mcpTestConn: 'Test Connection', mcpEmptyTitle: 'No External MCP Servers Configured',
+    mcpEmptyDesc: 'Add a Stdio subprocess or HTTP/JSON-RPC 2.0 MCP server from the slide-over drawer, or import standard mcpServers JSON.',
+    mcpMetaSummary: 'enabled · Stdio & HTTP',
+    mcpRequiredWarn: 'Please enter the MCP name and command or endpoint URL.',
+    mcpJsonRequiredWarn: 'Please paste valid mcpServers JSON first.',
     emptySessions: 'No sessions recorded yet. Click the floating butterfly badge to run your first instruction.',
     emptyAudit: 'No recent audit events recorded.',
     skillConfirm: 'Confirmation Required',
@@ -2359,13 +2674,23 @@ const I18N = {
     resetBallBtn: 'Reset Position',
     aboutGroupTitle: 'About Swoop',
     aboutVersionLabel: 'Version', aboutVersionDesc: 'Native Windows Desktop AI Operator',
+    checkUpdateBtn: 'Check for Updates', checkingUpdateBtn: 'Checking…',
+    downloadUpdateBtn: 'Download Update', viewChangelogBtn: 'Changelog',
+    autoUpdateLabel: 'Auto-Check Updates on Launch', autoUpdateDesc: 'Silently check swoop.autos for new releases and security fixes',
+    websiteLabel: 'Official Website', openWebsiteBtn: 'Open Website',
     dataDirLabel: 'Config & Data Folder', logDirLabel: 'Runtime & Audit Logs Folder',
     openFolder: 'Open Folder',
-    collapseTip: 'Collapse sidebar', expandTip: 'Expand sidebar'
+    collapseTip: 'Collapse sidebar', expandTip: 'Expand sidebar',
+    presetChatGptLogin: 'Sign in with ChatGPT',
+    voiceProtoChatAudio: 'chat_audio (/chat/completions input_audio — Qwen-ASR / Multimodal)',
+    currentChannelFallback: 'Current channel',
+    detailCost: 'Cost', detailSteps: 'Steps', detailSummary: 'Summary', detailTime: 'Time', detailStatus: 'Status',
+    viewFullDetail: 'View Full Details', sessionDetailTitle: 'Session Usage Details', usageSummaryGroup: 'Usage Summary',
+    estTokensRow: 'Estimated Tokens', estCostRow: 'Estimated Cost', execStepsRow: 'Steps Executed', finalStateRow: 'Final State', execSummaryCard: 'Execution Summary'
   },
   'zh-TW': {
     navWorkbench: '工作台', navProviders: '模型供應商', navVoice: '語音辨識',
-    navSkills: 'Skills', navPolicy: '安全策略', navSessions: '工作階段', navAudit: '用量與稽核',
+    navSkills: 'Skills / MCP', navPolicy: '安全策略', navSessions: '工作階段', navAudit: '用量與稽核',
     navSettings: '設定', footerCmd: '快捷指令',
     todaySpendPrefix: '今日 ',
     runModeLabel: '運行模式',
@@ -2374,7 +2699,7 @@ const I18N = {
     filterAll: '全部供應商', filterReady: '已就緒', filterLocal: '本地模型',
     filterEmpty: '目前篩選條件下沒有符合的模型供應商。',
     probeNow: '探測目前通道', openCmd: '開啟快捷指令',
-    addProvider: '新增供應商', addVoiceModel: '接入語音模型', refresh: '重新整理', openSkillsDir: '開啟 Skills 目錄',
+    addProvider: '新增供應商', addVoiceModel: '接入語音模型', addSkill: '新增 Skill', addMcp: '新增 MCP', mcpImportJson: '匯入 JSON', refresh: '重新整理', openSkillsDir: '開啟 Skills 目錄',
     recentTasks: '最近任務', viewAll: '檢視全部',
     keyReady: '已就緒', keyLocal: '本地免金鑰', keyMissing: '未設定金鑰',
     activeBadge: '目前啟用', activate: '設為啟用', probe: '探測', probing: '探測中…',
@@ -2414,7 +2739,34 @@ const I18N = {
     voiceKeyNameLabel: '憑證庫鍵名（本地服務可留空）',
     voiceDpapiNote: '語音模型完全可選。儲存後可點擊「探測」自動辨識協定與延遲；刪除後會自動回退至系統預設語音辨識。',
     saveVoiceModel: '儲存語音模型', useVoiceModel: '設為啟用',
-    emptySkillsTitle: '尚未新增自訂技能', emptySkillsDesc: '可在本地 skills 目錄放置 .toml 技能範本以複用操作流程。',
+    emptySkillsTitle: '尚未新增技能工作流', emptySkillsDesc: '點擊「+ 新增 Skill」透過右側抽屜建立可複用的桌面操作 SOP，或在本地 skills 目錄管理 .toml 檔案。',
+    tabSkills: 'Skills 技能', tabMcp: 'MCP 伺服器',
+    skillBuiltin: '內建', skillCustom: '自訂', skillOverridden: '已自訂', skillStepsCount: '個步驟',
+    skillResetDefault: '還原預設', skillDrawerAddTitle: '新增 Skill', skillDrawerEditTitle: '編輯 Skill',
+    skillPresets: '一鍵範本預設', skillPresetReport: '日報彙整', skillPresetTidy: '桌面整理', skillPresetWeb: '網頁檢索', skillPresetBlank: '空白範本',
+    skillNameLabel: 'Skill 名稱', skillIdLabel: 'Skill ID（檔名）', skillDescLabel: '功能簡介',
+    skillTriggersLabel: '觸發關鍵詞（逗號或換行分隔）', skillTriggersHint: '使用者輸入命中任一關鍵詞時，將自動啟用此 Skill 步驟',
+    skillStepsLabel: '執行步驟 SOP（每行一步）', skillToolsLabel: '推薦工具 / MCP（可選，逗號或換行分隔）',
+    skillConfirmDesc: '在最終提交、刪除或外部傳送前彈窗確認',
+    skillStorageNote: 'Skill 將儲存為本地 skills 目錄下的 .toml 檔案並立即生效。',
+    saveSkill: '儲存 Skill', skillRequiredWarn: '請填寫 Skill 名稱、英文/數字 ID 及至少一條執行步驟。',
+    mcpDrawerAddTitle: '新增 MCP 伺服器', mcpDrawerEditTitle: '編輯 MCP 伺服器',
+    mcpModeForm: '表單設定', mcpModeJson: '匯入 JSON', mcpPresets: '一鍵常用 MCP 預設',
+    mcpNameLabel: '名稱（工具前綴）', mcpTransportLabel: '傳輸方式',
+    mcpTransportStdio: 'Stdio（本地子程序）', mcpTransportHttp: 'HTTP（遠端 / 本地）',
+    mcpTimeoutLabel: '逾時（秒）', mcpCommandLabel: '啟動指令', mcpArgsLabel: '啟動參數（空白或換行分隔）',
+    mcpEnvLabel: '環境變數（可選，每行 KEY=VALUE，支援 ${VAULT_KEY}）',
+    mcpUrlLabel: 'HTTP(S) 端點 URL', mcpTokenKeyLabel: '憑證庫鍵名（可選）', mcpBearerLabel: 'Bearer Token（留空則維持不變）',
+    mcpDpapiNote: '外部 MCP 工具將與內建工具協同執行（支援 Stdio 與 HTTP/JSON-RPC 2.0），Token 透過 Windows DPAPI 加密保存。',
+    mcpImportLabel: '貼上標準 mcpServers JSON 設定',
+    mcpImportHint: '相容 Claude Desktop、Cursor 等標準 {"mcpServers": {...}} 格式。',
+    saveMcp: '儲存 MCP', doMcpImport: '解析並匯入',
+    mcpEnabled: '已啟用', mcpDisabled: '已停用', mcpTokenReady: 'Token 就緒', mcpTokenMissing: '缺少 Token',
+    mcpTestConn: '測試連通', mcpEmptyTitle: '尚未設定外部 MCP 伺服器',
+    mcpEmptyDesc: '透過右側抽屜新增 Stdio 本地子程序或 HTTP/JSON-RPC 2.0 遠端 MCP，或直接貼上標準 mcpServers JSON 匯入。',
+    mcpMetaSummary: '已啟用 · 支援 Stdio & HTTP',
+    mcpRequiredWarn: '請填寫 MCP 名稱及指令或端點位址。',
+    mcpJsonRequiredWarn: '請先貼上標準 mcpServers JSON 設定。',
     emptySessions: '尚無歷史工作階段。點擊桌面懸浮球開始第一條指令。',
     emptyAudit: '尚無近期稽核事件。',
     skillConfirm: '提交前人工確認',
@@ -2463,13 +2815,35 @@ const I18N = {
     resetBallBtn: '重設懸浮球位置',
     aboutGroupTitle: '關於 Swoop',
     aboutVersionLabel: '目前版本', aboutVersionDesc: 'Windows 原生桌面智慧操作助手',
+    checkUpdateBtn: '檢查更新', checkingUpdateBtn: '檢查中…',
+    downloadUpdateBtn: '下載更新', viewChangelogBtn: '更新日誌',
+    autoUpdateLabel: '啟動時自動檢查更新', autoUpdateDesc: '透過官方發布源 swoop.autos 靜默偵測新版本與安全修補',
+    websiteLabel: '官方網站', openWebsiteBtn: '造訪官網',
     dataDirLabel: '設定與資料目錄', logDirLabel: '運行日誌與稽核目錄',
     openFolder: '開啟目錄',
-    collapseTip: '收起側邊欄', expandTip: '展開側邊欄'
+    collapseTip: '收起側邊欄', expandTip: '展開側邊欄',
+    filterChatGPT: 'ChatGPT', filterGemini: 'Gemini', filterDeepSeek: 'DeepSeek', filterKimi: 'Kimi', filterThirdParty: '第三方介面',
+    fetchModels: '取得模型清單', close: '關閉', choosePreset: '選擇供應商類型',
+    shortcutSettingsTitle: '快捷鍵設定',
+    voiceHotkeyLabel: '語音輸入快捷鍵', voiceHotkeyDesc: '按住快捷鍵說話，放開後送出語音',
+    cancelHotkeyLabel: '緊急停止快捷鍵', cancelHotkeyDesc: '快速連按兩次以中斷目前操作',
+    wbTodayTokens: '今日估算 Token', wbTodayCost: '今日費用', wbCostFoot: '依本機工作階段紀錄彙總',
+    wbSessionCount: '工作階段數', wbSessionFoot: '最近 30 天', wbActiveChannels: '可用通道',
+    tokenWallTitle: 'Token 消耗活躍牆', tokenWallDesc: '按日檢視最近 30 天的估算消耗',
+    modelUsageTitle: '模型消耗排行', less: '少', usageTokensLbl: '估算 Token',
+    sessionsHeading: '工作階段紀錄與用量明細', sessionExpandHint: '點擊列展開詳情',
+    sessionStepsTitle: '執行步驟與稽核明細', sessionStepsLoading: '正在載入工作階段步驟清單…',
+    sessionStepsEmpty: '此工作階段尚無詳細步驟日誌紀錄。',
+    presetChatGptLogin: 'ChatGPT 帳號登入',
+    voiceProtoChatAudio: 'chat_audio (/chat/completions input_audio — Qwen-ASR / 多模態)',
+    currentChannelFallback: '目前通道',
+    detailCost: '費用', detailSteps: '步數', detailSummary: '摘要', detailTime: '時間', detailStatus: '狀態',
+    viewFullDetail: '檢視完整詳情', sessionDetailTitle: '工作階段用量詳情', usageSummaryGroup: '用量彙總',
+    estTokensRow: '估算 Token', estCostRow: '估算費用', execStepsRow: '執行步數', finalStateRow: '最終狀態', execSummaryCard: '執行摘要'
   },
   'ja-JP': {
     navWorkbench: 'ワークベンチ', navProviders: 'プロバイダー', navVoice: '音声認識',
-    navSkills: 'Skills', navPolicy: '安全ポリシー', navSessions: 'セッション', navAudit: '利用量と監査',
+    navSkills: 'Skills / MCP', navPolicy: '安全ポリシー', navSessions: 'セッション', navAudit: '利用量と監査',
     navSettings: '設定', footerCmd: 'コマンド',
     todaySpendPrefix: '今日 ',
     runModeLabel: '実行モード',
@@ -2478,7 +2852,7 @@ const I18N = {
     filterAll: 'すべて', filterReady: '準備完了', filterLocal: 'ローカル',
     filterEmpty: '条件に一致するプロバイダーがありません。',
     probeNow: '接続テスト', openCmd: 'コマンドパレット',
-    addProvider: 'プロバイダー追加', addVoiceModel: '音声モデル追加', refresh: '更新', openSkillsDir: 'Skills フォルダ',
+    addProvider: 'プロバイダー追加', addVoiceModel: '音声モデル追加', addSkill: 'Skill 追加', addMcp: 'MCP 追加', mcpImportJson: 'JSON インポート', refresh: '更新', openSkillsDir: 'Skills フォルダ',
     recentTasks: '最近のタスク', viewAll: 'すべて表示',
     keyReady: '準備完了', keyLocal: 'ローカル', keyMissing: 'キー未設定',
     activeBadge: '有効', activate: '有効化', probe: 'テスト', probing: '確認中…',
@@ -2518,7 +2892,34 @@ const I18N = {
     voiceKeyNameLabel: 'キー保存名（ローカルは空欄可）',
     voiceDpapiNote: '音声モデルの接続は任意です。保存後に「テスト」でプロトコルと応答速度を自動確認できます。',
     saveVoiceModel: '音声モデルを保存', useVoiceModel: '有効化',
-    emptySkillsTitle: 'スキルが見つかりません', emptySkillsDesc: 'ローカルの skills フォルダに .toml 定義を追加できます。',
+    emptySkillsTitle: 'スキルが見つかりません', emptySkillsDesc: '「+ Skill 追加」から右ドロワーで手順を作成するか、ローカルの skills フォルダに .toml を追加できます。',
+    tabSkills: 'Skills', tabMcp: 'MCP サーバー',
+    skillBuiltin: '組み込み', skillCustom: 'カスタム', skillOverridden: '上書き済', skillStepsCount: 'ステップ',
+    skillResetDefault: '既定に戻す', skillDrawerAddTitle: 'Skill を追加', skillDrawerEditTitle: 'Skill を編集',
+    skillPresets: 'テンプレートプリセット', skillPresetReport: '日報まとめ', skillPresetTidy: 'デスクトップ整理', skillPresetWeb: 'Web 調査', skillPresetBlank: '空テンプレート',
+    skillNameLabel: 'Skill 名', skillIdLabel: 'Skill ID（ファイル名）', skillDescLabel: '説明',
+    skillTriggersLabel: 'トリガーキーワード（カンマまたは改行区切り）', skillTriggersHint: '指示にいずれかのキーワードが含まれると自動的に有効化されます',
+    skillStepsLabel: '実行手順 SOP（1行1ステップ）', skillToolsLabel: '優先ツール / MCP（任意・カンマまたは改行区切り）',
+    skillConfirmDesc: '最終送信や削除の前に確認ダイアログを表示します',
+    skillStorageNote: 'ローカルの skills フォルダに .toml として保存され、即座に反映されます。',
+    saveSkill: 'Skill を保存', skillRequiredWarn: 'Skill 名・英数字 ID・1つ以上の手順を入力してください。',
+    mcpDrawerAddTitle: 'MCP サーバーを追加', mcpDrawerEditTitle: 'MCP サーバーを編集',
+    mcpModeForm: 'フォーム設定', mcpModeJson: 'JSON インポート', mcpPresets: 'MCP プリセット',
+    mcpNameLabel: 'サーバー名（ツール接頭辞）', mcpTransportLabel: 'トランスポート',
+    mcpTransportStdio: 'Stdio（ローカルプロセス）', mcpTransportHttp: 'HTTP（リモート / ローカル）',
+    mcpTimeoutLabel: 'タイムアウト（秒）', mcpCommandLabel: '起動コマンド', mcpArgsLabel: '引数（スペースまたは改行区切り）',
+    mcpEnvLabel: '環境変数（任意・1行ごとに KEY=VALUE、${VAULT_KEY} 対応）',
+    mcpUrlLabel: 'HTTP(S) エンドポイント URL', mcpTokenKeyLabel: 'キー保存名（任意）', mcpBearerLabel: 'Bearer Token（空欄で既存を維持）',
+    mcpDpapiNote: '外部 MCP ツールは組み込みツールと連携動作します（Stdio / HTTP JSON-RPC 2.0）。Token は Windows DPAPI で暗号化保存されます。',
+    mcpImportLabel: '標準 mcpServers JSON を貼り付け',
+    mcpImportHint: 'Claude Desktop / Cursor 互換の {"mcpServers": {...}} 形式に対応しています。',
+    saveMcp: 'MCP を保存', doMcpImport: '解析してインポート',
+    mcpEnabled: '有効', mcpDisabled: '無効', mcpTokenReady: 'Token 準備完了', mcpTokenMissing: 'Token 未設定',
+    mcpTestConn: '接続テスト', mcpEmptyTitle: '外部 MCP サーバーは未設定です',
+    mcpEmptyDesc: '右ドロワーから Stdio または HTTP/JSON-RPC 2.0 サーバーを追加するか、標準 mcpServers JSON をインポートできます。',
+    mcpMetaSummary: '有効 · Stdio & HTTP',
+    mcpRequiredWarn: 'MCP サーバー名とコマンドまたは URL を入力してください。',
+    mcpJsonRequiredWarn: '標準 mcpServers JSON を貼り付けてください。',
     emptySessions: 'セッション履歴がありません。フローティングボールから指示を入力してください。',
     emptyAudit: '直近の監査イベントはありません。',
     skillConfirm: '実行前に確認',
@@ -2568,9 +2969,31 @@ const I18N = {
     resetBallBtn: '位置をリセット',
     aboutGroupTitle: 'Swoop について',
     aboutVersionLabel: 'バージョン', aboutVersionDesc: 'Windows ネイティブ AI デスクトップアシスタント',
+    checkUpdateBtn: 'アップデートを確認', checkingUpdateBtn: '確認中…',
+    downloadUpdateBtn: '更新をダウンロード', viewChangelogBtn: '更新履歴',
+    autoUpdateLabel: '起動時に自動で更新を確認', autoUpdateDesc: '公式配信元 swoop.autos から最新リリースを確認します',
+    websiteLabel: '公式サイト', openWebsiteBtn: 'サイトを開く',
     dataDirLabel: '設定・データフォルダ', logDirLabel: 'ログ・監査フォルダ',
     openFolder: 'フォルダを開く',
-    collapseTip: 'サイドバーを折りたたむ', expandTip: 'サイドバーを展開'
+    collapseTip: 'サイドバーを折りたたむ', expandTip: 'サイドバーを展開',
+    filterChatGPT: 'ChatGPT', filterGemini: 'Gemini', filterDeepSeek: 'DeepSeek', filterKimi: 'Kimi', filterThirdParty: 'サードパーティ',
+    fetchModels: 'モデル一覧を取得', close: '閉じる', choosePreset: 'プロバイダー種別を選択',
+    shortcutSettingsTitle: 'キーボードショートカット',
+    voiceHotkeyLabel: '音声入力ショートカット', voiceHotkeyDesc: '押している間だけ録音し、離すと送信します',
+    cancelHotkeyLabel: '緊急停止ショートカット', cancelHotkeyDesc: '素早く2回押して現在のタスクを中断します',
+    wbTodayTokens: '本日の推定トークン', wbTodayCost: '本日のコスト', wbCostFoot: 'ローカルのセッション記録から集計',
+    wbSessionCount: 'セッション数', wbSessionFoot: '直近30日間', wbActiveChannels: '利用可能チャネル',
+    tokenWallTitle: 'トークン消費ヒートマップ', tokenWallDesc: '直近30日間の推定消費量を日別表示',
+    modelUsageTitle: 'モデル別消費ランキング', less: '少', usageTokensLbl: '推定トークン',
+    sessionsHeading: 'セッション履歴と利用明細', sessionExpandHint: '行をクリックして詳細を展開',
+    sessionStepsTitle: '実行ステップと監査ログ', sessionStepsLoading: 'セッションのステップを読み込み中…',
+    sessionStepsEmpty: 'このセッションの詳細ステップ記録はありません。',
+    presetChatGptLogin: 'ChatGPT アカウントでログイン',
+    voiceProtoChatAudio: 'chat_audio (/chat/completions input_audio — Qwen-ASR / マルチモーダル)',
+    currentChannelFallback: '現在のチャネル',
+    detailCost: 'コスト', detailSteps: 'ステップ', detailSummary: '要約', detailTime: '時刻', detailStatus: '状態',
+    viewFullDetail: '詳細を表示', sessionDetailTitle: 'セッション利用詳細', usageSummaryGroup: '利用量サマリー',
+    estTokensRow: '推定トークン', estCostRow: '推定コスト', execStepsRow: '実行ステップ数', finalStateRow: '最終状態', execSummaryCard: '実行サマリー'
   }
 };
 
@@ -2632,6 +3055,12 @@ let onboardingStep = 0;
 let onboardingAutoShown = false;
 let lastMicSummary = '';
 let drawerAuthMode = 'api_key';
+let skillsTab = 'skills';
+let mcpDrawerMode = 'form';
+let mcpEditingEnabled = true;
+let skillIdTouched = false;
+const mcpProbeCache = {};
+const mcpProbingSet = new Set();
 const sessionDetailCache = {};
 const sessionDetailLoading = new Set();
 let activeDetailSessionId = null;
@@ -2864,6 +3293,13 @@ function renderTopbar() {
           ? state.voice.active_provider
           : t('voiceEngSystem');
       }
+    } else if (currentPage === 'skills') {
+      showChip = true;
+      const skCount = (state.skills || []).length;
+      const mcpList = state.mcp_servers || [];
+      const mcpOn = mcpList.filter(m => m.enabled).length;
+      statusDot.className = 'dot ok';
+      statusTxt.textContent = `${skCount} Skills · ${mcpOn}/${mcpList.length} MCP`;
     } else if (currentPage === 'policy') {
       showChip = true;
       statusDot.className = 'dot ok';
@@ -2884,7 +3320,11 @@ function renderTopbar() {
   } else if (currentPage === 'voice') {
     actions.innerHTML = `${refreshBtn}<button class="btn btn-primary btn-sm" data-top-action="add-voice" type="button">+ ${esc(t('addVoiceModel'))}</button>`;
   } else if (currentPage === 'skills') {
-    actions.innerHTML = `${refreshBtn}<button class="btn btn-sm" data-top-action="open-skills" type="button">${esc(t('openSkillsDir'))}</button>`;
+    if (skillsTab === 'mcp') {
+      actions.innerHTML = `${refreshBtn}<button class="btn btn-sm" data-top-action="import-mcp" type="button">${esc(t('mcpImportJson'))}</button><button class="btn btn-primary btn-sm" data-top-action="add-mcp" type="button">+ ${esc(t('addMcp'))}</button>`;
+    } else {
+      actions.innerHTML = `${refreshBtn}<button class="btn btn-sm" data-top-action="open-skills" type="button">${esc(t('openSkillsDir'))}</button><button class="btn btn-primary btn-sm" data-top-action="add-skill" type="button">+ ${esc(t('addSkill'))}</button>`;
+    }
   } else {
     actions.innerHTML = refreshBtn;
   }
@@ -2898,6 +3338,9 @@ document.getElementById('topbarActions').addEventListener('click', (e) => {
   else if (act === 'open-cmd') post({ type: 'open_command_palette' });
   else if (act === 'add-provider') openDrawer(null);
   else if (act === 'add-voice') openVoiceDrawer(null);
+  else if (act === 'add-skill') openSkillDrawer(null);
+  else if (act === 'add-mcp') openMcpDrawer(null, 'form');
+  else if (act === 'import-mcp') openMcpDrawer(null, 'json');
   else if (act === 'open-skills') post({ type: 'open_dir', target: 'skills' });
 });
 
@@ -3067,7 +3510,7 @@ function renderWorkbenchAnalytics(todayCost) {
 
   const modelMap = new Map();
   sessions.forEach(session => {
-    const model = session.model_id || (state.providers[0] && state.providers[0].model_id) || '当前通道';
+    const model = session.model_id || (state.providers[0] && state.providers[0].model_id) || t('currentChannelFallback');
     modelMap.set(model, (modelMap.get(model) || 0) + estimatedTokens(session));
   });
   const ranking = [...modelMap.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5);
@@ -3101,8 +3544,16 @@ function renderAll() {
   document.getElementById('cancelHotkeyDisplay').textContent = state.cancel_hotkey || 'ESC';
   document.getElementById('setJpeg').value = state.jpeg_quality;
   document.getElementById('setJpegVal').textContent = state.jpeg_quality;
+  document.getElementById('setAutoCheckUpdates').classList.toggle('on', state.auto_check_updates !== false);
+  if (state.website_url) {
+    document.getElementById('websiteUrlText').textContent = state.website_url;
+  }
   document.getElementById('dataDirText').textContent = state.data_dir;
   document.getElementById('logDirText').textContent = state.log_dir;
+  if (!window.__swoopStartupUpdateChecked && state.auto_check_updates !== false) {
+    window.__swoopStartupUpdateChecked = true;
+    post({ type: 'check_for_updates', silent: true });
+  }
 
   // Workbench provider list + recent tasks
   document.getElementById('wbProviderCount').textContent = String(state.providers.length);
@@ -3483,13 +3934,231 @@ document.getElementById('btnTestMic').addEventListener('click', () => {
   post({ type: 'test_microphone' });
 });
 
-const mcpProbeCache = {};
-const mcpProbingSet = new Set();
+function getSkillPresets() {
+  const lang = (state && state.resolved_lang) || 'zh-CN';
+  const copy = {
+    'zh-CN': {
+      daily: {
+        name: '日报汇总助手',
+        description: '收集今日文档或备忘录内容，整理为清晰的每日进展与待办摘要。',
+        triggers: ['日报', '工作总结', 'daily report'],
+        steps: [
+          '使用 filesystem:list_dir 或 filesystem:read_text 检查工作目录中的今日记录。',
+          '按「已完成」「进行中」「风险与阻塞」「明日计划」四部分生成结构化内容。',
+          '将结果输出到当前编辑器或记事本，等待用户确认后再保存。'
+        ]
+      },
+      tidy: {
+        name: '桌面文件归档',
+        description: '按文件类型整理桌面散落文件，不删除任何原始文件。',
+        triggers: ['整理桌面', '归档桌面', 'tidy desktop'],
+        steps: [
+          '优先调用 filesystem:list_dir 查看桌面目录文件，而非盲目点击图标。',
+          '按文档、图片、压缩包、安装包分类归档到对应子目录。',
+          '禁止在未经人工确认前删除任何文件。'
+        ]
+      },
+      research: {
+        name: '网页信息检索助手',
+        description: '打开目标网址提取关键信息并整理成要点清单。',
+        triggers: ['查资料', '检索网页', 'web research'],
+        steps: [
+          '调用 browser:open_url 直接打开目标页面。',
+          '结合视觉观察提取关键信息并核对来源标题与链接。',
+          '按要点整理为简洁结论。'
+        ]
+      }
+    },
+    'zh-TW': {
+      daily: {
+        name: '日報彙總助手',
+        description: '收集今日文件或備忘錄內容，整理為清晰的每日進展與待辦摘要。',
+        triggers: ['日報', '工作總結', 'daily report'],
+        steps: [
+          '使用 filesystem:list_dir 或 filesystem:read_text 檢查工作目錄中的今日紀錄。',
+          '依「已完成」「進行中」「風險與阻塞」「明日計畫」四部分產生結構化內容。',
+          '將結果輸出至目前編輯器或記事本，等待使用者確認後再儲存。'
+        ]
+      },
+      tidy: {
+        name: '桌面檔案歸檔',
+        description: '依檔案類型整理桌面散落檔案，不刪除任何原始檔案。',
+        triggers: ['整理桌面', '歸檔桌面', 'tidy desktop'],
+        steps: [
+          '優先呼叫 filesystem:list_dir 檢視桌面目錄檔案，而非盲目點擊圖示。',
+          '依文件、圖片、壓縮檔、安裝包分類歸檔至對應子目錄。',
+          '禁止在未經人工確認前刪除任何檔案。'
+        ]
+      },
+      research: {
+        name: '網頁資訊檢索助手',
+        description: '開啟目標網址擷取關鍵資訊並整理成重點清單。',
+        triggers: ['查資料', '檢索網頁', 'web research'],
+        steps: [
+          '呼叫 browser:open_url 直接開啟目標頁面。',
+          '結合視覺觀察擷取關鍵資訊並核對來源標題與連結。',
+          '依重點整理為簡潔結論。'
+        ]
+      }
+    },
+    'ja-JP': {
+      daily: {
+        name: '日報サマリーアシスタント',
+        description: '本日のドキュメントやメモを集約し、進捗とタスクを構造化してまとめます。',
+        triggers: ['日報', '作業報告', 'daily report'],
+        steps: [
+          'filesystem:list_dir または filesystem:read_text で作業フォルダの本日の記録を確認する。',
+          '「完了」「進行中」「課題・ブロッカー」「明日の予定」の4項目で構造化する。',
+          '現在のエディタまたはメモ帳へ出力し、保存前にユーザー確認を待つ。'
+        ]
+      },
+      tidy: {
+        name: 'デスクトップ整理',
+        description: 'デスクトップ上のファイルを種別ごとに仕分けします（元ファイルは削除しません）。',
+        triggers: ['デスクトップ整理', 'ファイル整理', 'tidy desktop'],
+        steps: [
+          'アイコンを闇雲にクリックせず、まず filesystem:list_dir でデスクトップ一覧を取得する。',
+          'ドキュメント・画像・圧縮ファイル・インストーラーごとにサブフォルダへ分類する。',
+          'ユーザーの明示的な確認なしにファイルを削除しない。'
+        ]
+      },
+      research: {
+        name: 'Web リサーチアシスタント',
+        description: '指定 URL を開いて要点を抽出し、箇条書きの結論にまとめます。',
+        triggers: ['調べて', 'Web検索', 'web research'],
+        steps: [
+          'browser:open_url で対象ページを直接開く。',
+          '画面観察と組み合わせて重要情報を抽出し、出典タイトルと URL を確認する。',
+          '簡潔な箇条書きとしてまとめる。'
+        ]
+      }
+    },
+    'en-US': {
+      daily: {
+        name: 'Daily Report Summarizer',
+        description: 'Collects today\'s documents or notes and compiles a structured progress & action summary.',
+        triggers: ['daily report', 'standup summary', 'work summary'],
+        steps: [
+          'Use filesystem:list_dir or filesystem:read_text to inspect today\'s notes in the workspace.',
+          'Organize findings into Completed, In Progress, Blockers, and Next Steps.',
+          'Write the draft into the active editor or Notepad and wait for confirmation before saving.'
+        ]
+      },
+      tidy: {
+        name: 'Desktop File Organizer',
+        description: 'Groups scattered desktop files by type without deleting any original files.',
+        triggers: ['tidy desktop', 'organize desktop', 'sort desktop'],
+        steps: [
+          'Call filesystem:list_dir to inspect Desktop files first instead of clicking icons blindly.',
+          'Group items into Documents, Images, Archives, and Installers subfolders.',
+          'Never delete any file without explicit user confirmation.'
+        ]
+      },
+      research: {
+        name: 'Web Research Assistant',
+        description: 'Opens target URLs, extracts key facts, and summarizes them into bullet points.',
+        triggers: ['web research', 'look up', 'summarize page'],
+        steps: [
+          'Call browser:open_url to open the target page directly.',
+          'Extract key findings visually and verify source titles and links.',
+          'Present concise bullet-point takeaways.'
+        ]
+      }
+    }
+  };
+  const loc = copy[lang] || copy['en-US'];
+  return {
+    daily_report: {
+      id: 'daily-report',
+      ...loc.daily,
+      preferred_tools: ['filesystem:list_dir', 'filesystem:read_text'],
+      require_confirmation: false
+    },
+    desktop_tidy: {
+      id: 'desktop-tidy',
+      ...loc.tidy,
+      preferred_tools: ['filesystem:list_dir', 'filesystem:search_files'],
+      require_confirmation: true
+    },
+    web_research: {
+      id: 'web-research',
+      ...loc.research,
+      preferred_tools: ['browser:open_url'],
+      require_confirmation: false
+    },
+    blank: {
+      id: '',
+      name: '',
+      description: '',
+      triggers: [],
+      steps: [],
+      preferred_tools: [],
+      require_confirmation: false
+    }
+  };
+}
+
+function slugifySkillId(raw) {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function setSkillsTab(tab) {
+  skillsTab = tab === 'mcp' ? 'mcp' : 'skills';
+  closeMoreMenus();
+  document.querySelectorAll('#skillsTabSegment .seg-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.skillsTab === skillsTab);
+  });
+  document.getElementById('skillsPanel').style.display = skillsTab === 'skills' ? '' : 'none';
+  document.getElementById('mcpPanel').style.display = skillsTab === 'mcp' ? '' : 'none';
+  renderSkillsSectionMeta();
+  renderTopbar();
+}
+
+function renderSkillsSectionMeta() {
+  if (!state) return;
+  const skills = state.skills || [];
+  const servers = state.mcp_servers || [];
+  const enabledMcp = servers.filter(m => m.enabled).length;
+  const skBadge = document.getElementById('tabSkillsCount');
+  const mcpBadge = document.getElementById('tabMcpCount');
+  const metaEl = document.getElementById('skillsSectionMeta');
+  if (skBadge) skBadge.textContent = String(skills.length);
+  if (mcpBadge) mcpBadge.textContent = String(servers.length);
+  if (metaEl) {
+    if (skillsTab === 'mcp') {
+      metaEl.textContent = `${enabledMcp} / ${servers.length} ${t('mcpMetaSummary')}`;
+    } else {
+      const builtinCnt = skills.filter(s => s.is_builtin).length;
+      const customCnt = skills.filter(s => !s.is_builtin).length;
+      metaEl.textContent = `${t('skillBuiltin')} ${builtinCnt} · ${t('skillCustom')} ${customCnt}`;
+    }
+  }
+}
+
+document.getElementById('skillsTabSegment').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-skills-tab]');
+  if (!btn) return;
+  setSkillsTab(btn.dataset.skillsTab);
+});
 
 function syncMcpTransportFields() {
   const mode = document.getElementById('mcpTransport').value;
   document.getElementById('mcpStdioFields').style.display = mode === 'http' ? 'none' : '';
   document.getElementById('mcpHttpFields').style.display = mode === 'http' ? '' : 'none';
+}
+
+function syncMcpDrawerMode() {
+  const isJson = mcpDrawerMode === 'json';
+  document.querySelectorAll('#mcpDrawerModeSegment .seg-btn').forEach(b => {
+    b.classList.toggle('active', b.dataset.mcpDrawerMode === mcpDrawerMode);
+  });
+  document.getElementById('mcpDrawerFormPane').style.display = isJson ? 'none' : '';
+  document.getElementById('mcpDrawerJsonPane').style.display = isJson ? '' : 'none';
+  document.getElementById('btnSubmitMcp').textContent = isJson ? t('doMcpImport') : t('saveMcp');
 }
 
 function parseMcpArgsInput(raw) {
@@ -3515,11 +4184,7 @@ function parseMcpEnvInput(raw) {
   return out;
 }
 
-function openMcpEditor(existing) {
-  const form = document.getElementById('mcpEditorForm');
-  document.getElementById('mcpImportBox').style.display = 'none';
-  form.style.display = '';
-  document.getElementById('mcpFormHeading').textContent = existing ? `编辑 MCP 服务器：${existing.name}` : '新增 MCP 服务器';
+function fillMcpFormFields(existing) {
   document.getElementById('mcpName').value = existing ? existing.name : '';
   document.getElementById('mcpTransport').value = existing && existing.transport === 'http' ? 'http' : 'stdio';
   document.getElementById('mcpTimeout').value = existing ? (existing.timeout_secs || 20) : 20;
@@ -3534,79 +4199,167 @@ function openMcpEditor(existing) {
   syncMcpTransportFields();
 }
 
+function openMcpDrawer(existing, mode) {
+  closeAllDrawers();
+  const isEdit = !!existing;
+  mcpDrawerMode = isEdit ? 'form' : (mode === 'json' ? 'json' : 'form');
+  mcpEditingEnabled = existing ? !!existing.enabled : true;
+  document.getElementById('mcpDrawerTitle').textContent = isEdit
+    ? `${t('mcpDrawerEditTitle')} · ${existing.name}`
+    : t('mcpDrawerAddTitle');
+  document.getElementById('mcpDrawerModeWrap').style.display = isEdit ? 'none' : '';
+  fillMcpFormFields(existing);
+  document.getElementById('mcpImportTextarea').value = '';
+  syncMcpDrawerMode();
+  document.getElementById('mcpDrawer').classList.add('open');
+  document.getElementById('mcpDrawer').setAttribute('aria-hidden', 'false');
+  document.getElementById('drawerBackdrop').classList.add('open');
+}
+
+function fillSkillFormFields(skill) {
+  document.getElementById('skName').value = skill ? (skill.name || '') : '';
+  document.getElementById('skId').value = skill ? (skill.id || '') : '';
+  document.getElementById('skDesc').value = skill ? (skill.description || '') : '';
+  document.getElementById('skTriggers').value = skill ? (skill.triggers || []).join(', ') : '';
+  document.getElementById('skSteps').value = skill ? (skill.steps || []).join('\n') : '';
+  document.getElementById('skTools').value = skill ? (skill.preferred_tools || []).join(', ') : '';
+  document.getElementById('skConfirm').classList.toggle('on', !!(skill && skill.require_confirmation));
+}
+
+function openSkillDrawer(existing) {
+  closeAllDrawers();
+  const isEdit = !!existing;
+  skillIdTouched = isEdit;
+  document.getElementById('skillDrawerTitle').textContent = isEdit
+    ? `${t('skillDrawerEditTitle')} · ${existing.id}`
+    : t('skillDrawerAddTitle');
+  document.getElementById('skillPresetsWrap').style.display = isEdit ? 'none' : '';
+  fillSkillFormFields(existing);
+  document.getElementById('skId').readOnly = !!(existing && existing.is_builtin);
+  document.getElementById('skillDrawer').classList.add('open');
+  document.getElementById('skillDrawer').setAttribute('aria-hidden', 'false');
+  document.getElementById('drawerBackdrop').classList.add('open');
+}
+
+function mcpTransportIcon(transport) {
+  if (String(transport || '').toLowerCase() === 'http') {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="2.5" y1="12" x2="21.5" y2="12"/><path d="M12 3a13.5 13.5 0 0 1 0 18"/><path d="M12 3a13.5 13.5 0 0 0 0 18"/></svg>';
+  }
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>';
+}
+
 function renderMcpServers() {
   const listEl = document.getElementById('mcpServersList');
-  const badgeEl = document.getElementById('mcpCountBadge');
   if (!listEl || !state) return;
+  renderSkillsSectionMeta();
   const servers = state.mcp_servers || [];
-  const enabledCount = servers.filter(m => m.enabled).length;
-  if (badgeEl) badgeEl.textContent = `${enabledCount} / ${servers.length} 已启用`;
 
   if (servers.length === 0) {
-    listEl.innerHTML = `<div style="padding:18px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:10px;font-size:12.5px;">
-      尚未配置外部 MCP 服务器。点击右上角「+ 添加 MCP」或「导入 JSON」即可接入 Filesystem、GitHub、Playwright 或自定义 HTTP MCP。
+    listEl.innerHTML = `<div class="empty-state">
+      <h3>${esc(t('mcpEmptyTitle'))}</h3>
+      <p>${esc(t('mcpEmptyDesc'))}</p>
+      <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" type="button" data-mcp-open-add="form">+ ${esc(t('addMcp'))}</button>
+        <button class="btn btn-sm" type="button" data-mcp-open-add="json">${esc(t('mcpImportJson'))}</button>
+      </div>
     </div>`;
     return;
   }
 
-  listEl.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px;">${servers.map(m => {
+  listEl.innerHTML = servers.map((m, idx) => {
     const isProbing = mcpProbingSet.has(m.name);
     const probe = mcpProbeCache[m.name];
     const target = m.transport === 'http'
       ? m.url
       : [m.command, ...(m.args || [])].filter(Boolean).join(' ');
-    const probeHtml = probe
-      ? `<div style="margin-top:8px;padding:7px 10px;border-radius:8px;font-size:11.5px;background:${probe.ok ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.08)'};color:${probe.ok ? 'var(--ok,#10b981)' : 'var(--err,#ef4444)'};">
+    const menuId = `more-mcp-${idx}`;
+
+    let probePills = '';
+    if (probe && probe.ok) {
+      probePills += `<span class="pill num"><span class="dot ok"></span>${probe.latency_ms} ms</span>`;
+      if (probe.tool_names && probe.tool_names.length > 0) {
+        probePills += `<span class="pill num">${probe.tool_names.length} tools</span>`;
+      }
+    } else if (probe && !probe.ok) {
+      probePills += `<span class="pill"><span class="dot danger"></span>Probe ✕</span>`;
+    }
+
+    const probeDetailHtml = probe
+      ? `<div class="mcp-probe-detail ${probe.ok ? '' : 'is-err'}">
           <div>${esc(probe.summary)}</div>
-          ${probe.ok && probe.tool_names && probe.tool_names.length > 0 ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;">${probe.tool_names.slice(0, 12).map(tn => `<code class="mono">${esc(tn)}</code>`).join('')}${probe.tool_names.length > 12 ? `<span style="color:var(--muted);">+${probe.tool_names.length - 12}</span>` : ''}</div>` : ''}
+          ${probe.ok && probe.tool_names && probe.tool_names.length > 0 ? `<div class="mcp-tool-chips">${probe.tool_names.slice(0, 12).map(tn => `<code class="mono">${esc(tn)}</code>`).join('')}${probe.tool_names.length > 12 ? `<span style="color:var(--muted);font-size:11px;">+${probe.tool_names.length - 12}</span>` : ''}</div>` : ''}
         </div>`
       : '';
-    return `<div style="padding:12px;border:1px solid var(--border);border-radius:10px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
-          <strong>${esc(m.name)}</strong>
-          <span class="pill">${esc(m.transport.toUpperCase())}</span>
-          <span class="pill"><span class="dot ${m.enabled ? 'ok' : ''}"></span>${m.enabled ? '已启用' : '已停用'}</span>
-          ${m.transport === 'http' && m.token_key_name ? `<span class="pill">${m.token_ready ? 'Token 就绪' : '缺少 Token'}</span>` : ''}
+
+    return `<div class="mcp-row ${m.enabled ? 'is-active' : ''}">
+      <div class="mcp-row-main">
+        <div class="provider-left">
+          <div class="brand-mark third-party" aria-hidden="true">${mcpTransportIcon(m.transport)}</div>
+          <div class="provider-info">
+            <div class="provider-top">
+              <span class="provider-name">${esc(m.name)}</span>
+              <span class="pill">${esc(m.transport.toUpperCase())}</span>
+              <span class="pill"><span class="dot ${m.enabled ? 'ok' : ''}"></span>${esc(m.enabled ? t('mcpEnabled') : t('mcpDisabled'))}</span>
+              ${m.transport === 'http' && m.token_key_name ? `<span class="pill"><span class="dot ${m.token_ready ? 'ok' : 'warn'}"></span>${esc(m.token_ready ? t('mcpTokenReady') : t('mcpTokenMissing'))}</span>` : ''}
+              ${probePills}
+            </div>
+            <div class="provider-sub">${esc(target)}</div>
+          </div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button class="btn btn-sm" type="button" data-mcp-probe="${esc(m.name)}" ${isProbing ? 'disabled' : ''}>${isProbing ? '探测中…' : '测试连通'}</button>
-          <button class="btn btn-sm" type="button" data-mcp-toggle="${esc(m.name)}" data-mcp-next="${m.enabled ? '0' : '1'}">${m.enabled ? '停用' : '启用'}</button>
-          <button class="btn btn-sm" type="button" data-mcp-edit="${esc(m.name)}">编辑</button>
-          <button class="btn btn-sm" type="button" data-mcp-delete="${esc(m.name)}" style="color:var(--err,#ef4444);">删除</button>
+        <div class="provider-actions">
+          <button class="icon-ghost-btn" type="button" data-mcp-probe="${esc(m.name)}" ${isProbing ? 'disabled' : ''} title="${esc(isProbing ? t('probing') : t('mcpTestConn'))}">
+            ${isProbing ? '<span class="spinner"></span>' : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>'}
+          </button>
+          <button class="icon-ghost-btn" type="button" data-mcp-edit="${esc(m.name)}" title="${esc(t('edit'))}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z"/></svg>
+          </button>
+          <div class="more-wrap">
+            <button class="icon-ghost-btn" type="button" data-more-toggle="${menuId}" title="${esc(t('more'))}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+            </button>
+            <div class="more-menu" id="${menuId}">
+              <button class="more-item" type="button" data-mcp-probe="${esc(m.name)}">${esc(t('mcpTestConn'))}</button>
+              <button class="more-item" type="button" data-mcp-edit="${esc(m.name)}">${esc(t('edit'))}</button>
+              <button class="more-item danger" type="button" data-mcp-delete="${esc(m.name)}">${esc(t('del'))}</button>
+            </div>
+          </div>
+          <button class="switch ${m.enabled ? 'on' : ''}" type="button" data-mcp-toggle="${esc(m.name)}" data-mcp-next="${m.enabled ? '0' : '1'}" aria-label="${esc(m.enabled ? t('mcpEnabled') : t('mcpDisabled'))}"></button>
         </div>
       </div>
-      <div style="margin-top:6px;font-size:12px;color:var(--muted);word-break:break-all;"><code class="mono">${esc(target)}</code></div>
-      ${probeHtml}
+      ${probeDetailHtml}
     </div>`;
-  }).join('')}</div>`;
+  }).join('');
 }
 
 document.getElementById('mcpTransport').addEventListener('change', syncMcpTransportFields);
-document.getElementById('btnToggleMcpForm').addEventListener('click', () => {
-  const form = document.getElementById('mcpEditorForm');
-  if (form.style.display === 'none') openMcpEditor(null);
-  else form.style.display = 'none';
+document.getElementById('mcpDrawerModeSegment').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-mcp-drawer-mode]');
+  if (!btn) return;
+  mcpDrawerMode = btn.dataset.mcpDrawerMode;
+  syncMcpDrawerMode();
 });
-document.getElementById('btnCancelMcpForm').addEventListener('click', () => {
-  document.getElementById('mcpEditorForm').style.display = 'none';
+document.getElementById('mcpDrawer').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-mcp-preset]');
+  if (!btn) return;
+  const preset = btn.dataset.mcpPreset;
+  if (preset === 'filesystem') {
+    fillMcpFormFields({ name: 'fs_mcp', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], env: {}, timeout_secs: 20 });
+  } else if (preset === 'github') {
+    fillMcpFormFields({ name: 'github', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_PERSONAL_ACCESS_TOKEN: '${GITHUB_TOKEN}' }, timeout_secs: 25 });
+  } else if (preset === 'playwright') {
+    fillMcpFormFields({ name: 'playwright', transport: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@latest'], env: {}, timeout_secs: 30 });
+  } else if (preset === 'http') {
+    fillMcpFormFields({ name: 'remote_mcp', transport: 'http', url: 'http://127.0.0.1:8787/mcp', token_key_name: 'SWOOP_MCP_TOKEN_REMOTE', timeout_secs: 20 });
+  }
 });
-document.getElementById('btnToggleMcpImport').addEventListener('click', () => {
-  const box = document.getElementById('mcpImportBox');
-  document.getElementById('mcpEditorForm').style.display = 'none';
-  box.style.display = box.style.display === 'none' ? '' : 'none';
-});
-document.getElementById('btnCancelMcpImport').addEventListener('click', () => {
-  document.getElementById('mcpImportBox').style.display = 'none';
-});
-document.getElementById('btnDoMcpImport').addEventListener('click', () => {
-  const raw = document.getElementById('mcpImportTextarea').value.trim();
-  if (!raw) { showToast('error', '请先粘贴标准 mcpServers JSON'); return; }
-  post({ type: 'import_mcp_json', raw_json: raw });
-  document.getElementById('mcpImportBox').style.display = 'none';
-  document.getElementById('mcpImportTextarea').value = '';
-});
-document.getElementById('btnSaveMcp').addEventListener('click', () => {
+document.getElementById('btnSubmitMcp').addEventListener('click', () => {
+  if (mcpDrawerMode === 'json') {
+    const raw = document.getElementById('mcpImportTextarea').value.trim();
+    if (!raw) { showToast('warn', t('mcpJsonRequiredWarn')); return; }
+    post({ type: 'import_mcp_json', raw_json: raw });
+    closeAllDrawers();
+    return;
+  }
   const name = document.getElementById('mcpName').value.trim();
   const transport = document.getElementById('mcpTransport').value;
   const timeout_secs = Math.max(3, Math.min(120, parseInt(document.getElementById('mcpTimeout').value, 10) || 20));
@@ -3616,11 +4369,15 @@ document.getElementById('btnSaveMcp').addEventListener('click', () => {
   const url = document.getElementById('mcpUrl').value.trim();
   const token_key_name = document.getElementById('mcpTokenKey').value.trim();
   const bearer_token = document.getElementById('mcpBearerToken').value.trim() || null;
+  if (!name || (transport === 'stdio' && !command) || (transport === 'http' && !url)) {
+    showToast('warn', t('mcpRequiredWarn'));
+    return;
+  }
   post({
     type: 'save_mcp_server',
     name,
     transport,
-    enabled: true,
+    enabled: mcpEditingEnabled,
     command,
     args,
     env,
@@ -3629,25 +4386,28 @@ document.getElementById('btnSaveMcp').addEventListener('click', () => {
     bearer_token,
     timeout_secs
   });
-  document.getElementById('mcpEditorForm').style.display = 'none';
+  closeAllDrawers();
 });
-document.getElementById('mcpEditorForm').addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-mcp-preset]');
-  if (!btn) return;
-  const preset = btn.dataset.mcpPreset;
-  if (preset === 'filesystem') {
-    openMcpEditor({ name: 'fs_mcp', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], env: {}, timeout_secs: 20 });
-  } else if (preset === 'github') {
-    openMcpEditor({ name: 'github', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_PERSONAL_ACCESS_TOKEN: '${GITHUB_TOKEN}' }, timeout_secs: 25 });
-  } else if (preset === 'playwright') {
-    openMcpEditor({ name: 'playwright', transport: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@latest'], env: {}, timeout_secs: 30 });
-  } else if (preset === 'http') {
-    openMcpEditor({ name: 'remote_mcp', transport: 'http', url: 'http://127.0.0.1:8787/mcp', token_key_name: 'SWOOP_MCP_TOKEN_REMOTE', timeout_secs: 20 });
-  }
-});
+
 document.getElementById('mcpServersList').addEventListener('click', (e) => {
+  const moreToggle = e.target.closest('[data-more-toggle]');
+  if (moreToggle) {
+    e.stopPropagation();
+    const id = moreToggle.dataset.moreToggle;
+    const menu = document.getElementById(id);
+    const wasOpen = menu && menu.classList.contains('open');
+    closeMoreMenus();
+    if (menu && !wasOpen) menu.classList.add('open');
+    return;
+  }
+  const openAdd = e.target.closest('[data-mcp-open-add]');
+  if (openAdd) {
+    openMcpDrawer(null, openAdd.dataset.mcpOpenAdd);
+    return;
+  }
   const probeBtn = e.target.closest('[data-mcp-probe]');
   if (probeBtn) {
+    closeMoreMenus();
     const name = probeBtn.dataset.mcpProbe;
     mcpProbingSet.add(name);
     renderMcpServers();
@@ -3656,52 +4416,150 @@ document.getElementById('mcpServersList').addEventListener('click', (e) => {
   }
   const toggleBtn = e.target.closest('[data-mcp-toggle]');
   if (toggleBtn) {
+    closeMoreMenus();
     post({ type: 'toggle_mcp_server', name: toggleBtn.dataset.mcpToggle, enabled: toggleBtn.dataset.mcpNext === '1' });
     return;
   }
   const editBtn = e.target.closest('[data-mcp-edit]');
   if (editBtn && state && state.mcp_servers) {
+    closeMoreMenus();
     const found = state.mcp_servers.find(m => m.name === editBtn.dataset.mcpEdit);
-    if (found) openMcpEditor(found);
+    if (found) openMcpDrawer(found, 'form');
     return;
   }
   const delBtn = e.target.closest('[data-mcp-delete]');
   if (delBtn) {
+    closeMoreMenus();
     post({ type: 'delete_mcp_server', name: delBtn.dataset.mcpDelete });
   }
 });
 
+// Skill Drawer interactions
+document.getElementById('skId').addEventListener('input', () => {
+  skillIdTouched = true;
+});
+document.getElementById('skName').addEventListener('input', (e) => {
+  if (!skillIdTouched && !document.getElementById('skId').readOnly) {
+    const slug = slugifySkillId(e.target.value);
+    if (slug) document.getElementById('skId').value = slug;
+  }
+});
+document.getElementById('skConfirm').addEventListener('click', (e) => {
+  e.currentTarget.classList.toggle('on');
+});
+document.getElementById('skillDrawer').addEventListener('click', (e) => {
+  const presetBtn = e.target.closest('[data-skill-preset]');
+  if (!presetBtn) return;
+  const preset = getSkillPresets()[presetBtn.dataset.skillPreset];
+  if (!preset) return;
+  skillIdTouched = !!preset.id;
+  fillSkillFormFields(preset);
+});
+document.getElementById('btnSubmitSkill').addEventListener('click', () => {
+  const name = document.getElementById('skName').value.trim();
+  const id = slugifySkillId(document.getElementById('skId').value || name);
+  const description = document.getElementById('skDesc').value.trim();
+  const triggers = splitList(document.getElementById('skTriggers').value);
+  const steps = document.getElementById('skSteps').value
+    .split(/\r?\n/)
+    .map(s => s.replace(/^\s*\d+[\.\)、]\s*/, '').trim())
+    .filter(Boolean);
+  const preferred_tools = splitList(document.getElementById('skTools').value);
+  const require_confirmation = document.getElementById('skConfirm').classList.contains('on');
+  if (!name || !id || steps.length === 0) {
+    showToast('warn', t('skillRequiredWarn'));
+    return;
+  }
+  post({
+    type: 'save_skill',
+    id,
+    name,
+    description,
+    triggers,
+    steps,
+    preferred_tools,
+    require_confirmation
+  });
+  closeAllDrawers();
+});
+
 function renderSkills() {
   const el = document.getElementById('skillsContainer');
+  if (!el || !state) return;
+  renderSkillsSectionMeta();
   if (!state.skills || state.skills.length === 0) {
     el.innerHTML = `<div class="empty-state">
       <h3>${esc(t('emptySkillsTitle'))}</h3>
       <p>${esc(t('emptySkillsDesc'))}</p>
-      <button class="btn btn-primary btn-sm" type="button" data-open-skills="1">${esc(t('openSkillsDir'))}</button>
+      <div style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-primary btn-sm" type="button" data-skill-add="1">+ ${esc(t('addSkill'))}</button>
+        <button class="btn btn-sm" type="button" data-open-skills="1">${esc(t('openSkillsDir'))}</button>
+      </div>
     </div>`;
     return;
   }
   const skillPages = Math.max(1, Math.ceil(state.skills.length / 6));
   skillPage = Math.min(skillPage, skillPages);
   const skillPageItems = state.skills.slice((skillPage - 1) * 6, skillPage * 6);
-  el.innerHTML = `<div class="skill-grid">${skillPageItems.map(sk => `
+  el.innerHTML = `<div class="skill-grid">${skillPageItems.map(sk => {
+    const sourceBadge = sk.is_builtin
+      ? (sk.is_custom ? `<span class="pill"><span class="dot ok"></span>${esc(t('skillOverridden'))}</span>` : `<span class="pill">${esc(t('skillBuiltin'))}</span>`)
+      : `<span class="pill"><span class="dot ok"></span>${esc(t('skillCustom'))}</span>`;
+    const confirmBadge = sk.require_confirmation
+      ? `<span class="pill"><span class="dot warn"></span>${esc(t('skillConfirm'))}</span>`
+      : '';
+    const removeBtn = sk.is_custom
+      ? `<button class="icon-ghost-btn" type="button" data-skill-delete="${esc(sk.id)}" title="${esc(sk.is_builtin ? t('skillResetDefault') : t('del'))}">
+          ${sk.is_builtin
+            ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>'
+            : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>'}
+        </button>`
+      : '';
+    return `
     <div class="skill-card">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
-        <strong>${esc(sk.name)}</strong>
-        ${sk.require_confirmation ? `<span class="pill"><span class="dot warn"></span>${esc(t('skillConfirm'))}</span>` : `<span class="pill">${esc(sk.id)}</span>`}
+      <div class="skill-card-head">
+        <div class="skill-card-title-wrap">
+          <div class="skill-card-title">${esc(sk.name)}</div>
+          <div class="skill-card-meta">
+            <code class="mono">${esc(sk.id)}</code>
+            ${sourceBadge}
+            ${confirmBadge}
+          </div>
+        </div>
+        <div class="skill-card-actions">
+          <button class="icon-ghost-btn" type="button" data-skill-edit="${esc(sk.id)}" title="${esc(t('edit'))}">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4Z"/></svg>
+          </button>
+          ${removeBtn}
+        </div>
       </div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${esc(sk.description)}</div>
-      <div style="display:flex;flex-wrap:wrap;gap:5px;">
-        ${(sk.triggers || []).map(tr => `<code class="mono">${esc(tr)}</code>`).join('')}
+      ${sk.description ? `<div class="skill-card-desc">${esc(sk.description)}</div>` : ''}
+      ${(sk.triggers && sk.triggers.length > 0) ? `<div class="skill-triggers">${sk.triggers.map(tr => `<code class="mono">${esc(tr)}</code>`).join('')}</div>` : ''}
+      ${(sk.preferred_tools && sk.preferred_tools.length > 0) ? `<div class="skill-tools"><span>MCP/Tools:</span>${sk.preferred_tools.map(tl => `<span class="pill">${esc(tl)}</span>`).join('')}</div>` : ''}
+      <div class="skill-card-foot">
+        <details class="skill-details">
+          <summary><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg><span>${(sk.steps || []).length} ${esc(t('skillStepsCount'))}</span></summary>
+          <ol class="skill-steps">${(sk.steps || []).map(st => `<li>${esc(st)}</li>`).join('')}</ol>
+        </details>
       </div>
-      <details style="margin-top:8px;"><summary style="cursor:pointer;color:var(--text-secondary);font-size:11.5px;">${(sk.steps || []).length} steps</summary><ol class="skill-steps">${(sk.steps || []).map(st => `<li>${esc(st)}</li>`).join('')}</ol></details>
-    </div>
-  `).join('')}</div><div id="skillsPagination" class="pagination"></div>`;
+    </div>`;
+  }).join('')}</div><div id="skillsPagination" class="pagination"></div>`;
   renderPagination('skillsPagination', skillPage, skillPages, page => { skillPage = page; renderSkills(); });
 }
 
 document.getElementById('skillsContainer').addEventListener('click', (e) => {
-  if (e.target.closest('[data-open-skills]')) post({ type: 'open_dir', target: 'skills' });
+  if (e.target.closest('[data-open-skills]')) { post({ type: 'open_dir', target: 'skills' }); return; }
+  if (e.target.closest('[data-skill-add]')) { openSkillDrawer(null); return; }
+  const editBtn = e.target.closest('[data-skill-edit]');
+  if (editBtn && state && state.skills) {
+    const found = state.skills.find(sk => sk.id === editBtn.dataset.skillEdit);
+    if (found) openSkillDrawer(found);
+    return;
+  }
+  const delBtn = e.target.closest('[data-skill-delete]');
+  if (delBtn) {
+    post({ type: 'delete_skill', id: delBtn.dataset.skillDelete });
+  }
 });
 
 function renderPolicy() {
@@ -3762,15 +4620,15 @@ function buildInlineSessionDetailHtml(session, sessionIdx) {
   const events = sid ? sessionDetailCache[sid] : [];
   return `<td colspan="5"><div class="session-detail">
     <div><strong>Token</strong>${estimatedTokens(session).toLocaleString()}</div>
-    <div><strong>费用</strong>$${session.total_cost_usd.toFixed(4)}</div>
-    <div><strong>步数</strong>${session.steps_taken}</div>
-    <div><strong>摘要</strong>${esc(session.summary || '—')}</div>
-    <div><strong>时间</strong>${esc(session.created_at)}</div>
-    <div><strong>状态</strong>${esc(session.final_state)}</div>
+    <div><strong>${esc(t('detailCost'))}</strong>$${session.total_cost_usd.toFixed(4)}</div>
+    <div><strong>${esc(t('detailSteps'))}</strong>${session.steps_taken}</div>
+    <div><strong>${esc(t('detailSummary'))}</strong>${esc(session.summary || '—')}</div>
+    <div><strong>${esc(t('detailTime'))}</strong>${esc(session.created_at)}</div>
+    <div><strong>${esc(t('detailStatus'))}</strong>${esc(session.final_state)}</div>
     <div class="session-detail-steps">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
         <strong>${esc(t('sessionStepsTitle'))}</strong>
-        <button class="btn btn-sm" type="button" data-open-session-detail="${sessionIdx}">查看完整详情</button>
+        <button class="btn btn-sm" type="button" data-open-session-detail="${sessionIdx}">${esc(t('viewFullDetail'))}</button>
       </div>
       ${renderSessionStepListHtml(events, 5)}
     </div>
@@ -3818,19 +4676,19 @@ document.getElementById('sessionsBody').addEventListener('dblclick', e => {
 function renderSessionDetailDrawer(session) {
   const sid = session.id || '';
   const events = sid ? sessionDetailCache[sid] : [];
-  document.getElementById('detailDrawerTitle').textContent = '会话用量详情';
+  document.getElementById('detailDrawerTitle').textContent = t('sessionDetailTitle');
   document.getElementById('detailDrawerBody').innerHTML = `
     <div class="card"><div class="card-title">${esc(session.instruction)}</div><div class="setting-desc">${esc(session.created_at)}</div></div>
     <div class="setting-group">
-      <div class="setting-group-title">用量汇总</div>
+      <div class="setting-group-title">${esc(t('usageSummaryGroup'))}</div>
       <div class="list-box">
-        <div class="setting-row"><span class="setting-label">估算 Token</span><code class="mono">${estimatedTokens(session).toLocaleString()}</code></div>
-        <div class="setting-row"><span class="setting-label">估算费用</span><code class="mono">$${session.total_cost_usd.toFixed(4)}</code></div>
-        <div class="setting-row"><span class="setting-label">执行步数</span><code class="mono">${session.steps_taken}</code></div>
-        <div class="setting-row"><span class="setting-label">最终状态</span><span class="pill"><span class="dot ${stateDotClass(session.final_state)}"></span>${esc(session.final_state)}</span></div>
+        <div class="setting-row"><span class="setting-label">${esc(t('estTokensRow'))}</span><code class="mono">${estimatedTokens(session).toLocaleString()}</code></div>
+        <div class="setting-row"><span class="setting-label">${esc(t('estCostRow'))}</span><code class="mono">$${session.total_cost_usd.toFixed(4)}</code></div>
+        <div class="setting-row"><span class="setting-label">${esc(t('execStepsRow'))}</span><code class="mono">${session.steps_taken}</code></div>
+        <div class="setting-row"><span class="setting-label">${esc(t('finalStateRow'))}</span><span class="pill"><span class="dot ${stateDotClass(session.final_state)}"></span>${esc(session.final_state)}</span></div>
       </div>
     </div>
-    <div class="card" style="margin-bottom:16px;"><div class="card-title">执行摘要</div><div style="font-size:12.5px;color:var(--text-secondary);line-height:1.6;">${esc(session.summary || '—')}</div></div>
+    <div class="card" style="margin-bottom:16px;"><div class="card-title">${esc(t('execSummaryCard'))}</div><div style="font-size:12.5px;color:var(--text-secondary);line-height:1.6;">${esc(session.summary || '—')}</div></div>
     <div class="setting-group">
       <div class="setting-group-title">${esc(t('sessionStepsTitle'))}${events ? ` (${events.length})` : ''}</div>
       ${renderSessionStepListHtml(events, 0)}
@@ -3885,8 +4743,9 @@ function triggerProbe(name) {
 
 // Drawers
 function closeAllDrawers() {
-  ['providerDrawer', 'voiceDrawer', 'detailDrawer'].forEach(id => {
+  ['providerDrawer', 'voiceDrawer', 'detailDrawer', 'skillDrawer', 'mcpDrawer'].forEach(id => {
     const drawer = document.getElementById(id);
+    if (!drawer) return;
     drawer.classList.remove('open');
     drawer.setAttribute('aria-hidden', 'true');
   });
@@ -3988,6 +4847,10 @@ document.getElementById('btnCloseVoiceDrawer').addEventListener('click', closeAl
 document.getElementById('btnCancelVoiceDrawer').addEventListener('click', closeAllDrawers);
 document.getElementById('btnCloseDetailDrawer').addEventListener('click', closeAllDrawers);
 document.getElementById('btnCloseDetailDrawerFoot').addEventListener('click', closeAllDrawers);
+document.getElementById('btnCloseSkillDrawer').addEventListener('click', closeAllDrawers);
+document.getElementById('btnCancelSkillDrawer').addEventListener('click', closeAllDrawers);
+document.getElementById('btnCloseMcpDrawer').addEventListener('click', closeAllDrawers);
+document.getElementById('btnCancelMcpDrawer').addEventListener('click', closeAllDrawers);
 document.getElementById('drawerBackdrop').addEventListener('click', closeAllDrawers);
 
 document.getElementById('providerPreset').addEventListener('change', e => {
@@ -4354,6 +5217,30 @@ document.getElementById('btnResetBall').addEventListener('click', () => post({ t
 document.getElementById('btnOpenDataDir').addEventListener('click', () => post({ type: 'open_dir', target: 'data' }));
 document.getElementById('btnOpenLogDir').addEventListener('click', () => post({ type: 'open_dir', target: 'logs' }));
 
+let latestUpdateInfo = null;
+document.getElementById('setAutoCheckUpdates').addEventListener('click', () => {
+  if (!state) return;
+  savePrefs({ auto_check_updates: state.auto_check_updates === false });
+});
+document.getElementById('btnOpenWebsite').addEventListener('click', () => {
+  const url = (state && state.website_url) || 'https://swoop.autos';
+  post({ type: 'open_external_url', url });
+});
+document.getElementById('btnCheckUpdate').addEventListener('click', () => {
+  const btn = document.getElementById('btnCheckUpdate');
+  btn.disabled = true;
+  btn.textContent = t('checkingUpdateBtn');
+  post({ type: 'check_for_updates', silent: false });
+});
+document.getElementById('btnDownloadUpdate').addEventListener('click', () => {
+  const url = (latestUpdateInfo && (latestUpdateInfo.download_url || latestUpdateInfo.release_page)) || 'https://swoop.autos/#download';
+  post({ type: 'open_external_url', url });
+});
+document.getElementById('btnOpenChangelog').addEventListener('click', () => {
+  const url = (latestUpdateInfo && latestUpdateInfo.changelog_url) || 'https://swoop.autos/#changelog';
+  post({ type: 'open_external_url', url });
+});
+
 // Policy form
 ['polDenied', 'polKeywords', 'polTools', 'polMaxSteps', 'polMaxCost'].forEach(id => {
   document.getElementById(id).addEventListener('input', () => { policyDirty = true; });
@@ -4455,6 +5342,35 @@ if (window.chrome && window.chrome.webview) {
       renderVoice();
       if (onboardingOpen) renderOnboardingStep();
       showToast(msg.ok ? 'success' : 'warn', msg.summary);
+    } else if (msg.type === 'update_check_result') {
+      const btn = document.getElementById('btnCheckUpdate');
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = t('checkUpdateBtn');
+      }
+      const desc = document.getElementById('updateStatusDesc');
+      const banner = document.getElementById('updateBannerRow');
+      const dot = document.getElementById('settingsUpdateDot');
+      if (msg.ok) {
+        latestUpdateInfo = msg;
+        if (desc) desc.textContent = msg.summary;
+        if (msg.has_update) {
+          if (dot) dot.style.display = 'inline-block';
+          if (banner) banner.style.display = 'flex';
+          const titleEl = document.getElementById('updateBannerTitle');
+          const notesEl = document.getElementById('updateBannerNotes');
+          if (titleEl) titleEl.textContent = `v${msg.latest_version}` + (msg.pub_date ? ` · ${msg.pub_date.slice(0, 10)}` : '');
+          if (notesEl) notesEl.textContent = msg.release_notes || msg.summary;
+          showToast('info', msg.summary);
+        } else {
+          if (dot) dot.style.display = 'none';
+          if (banner) banner.style.display = 'none';
+          if (!msg.silent) showToast('success', msg.summary);
+        }
+      } else if (!msg.silent) {
+        if (desc) desc.textContent = msg.summary;
+        showToast('warn', msg.summary);
+      }
     }
   });
 }

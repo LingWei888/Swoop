@@ -82,13 +82,14 @@ async fn main() -> Result<()> {
                 .unwrap_or(10);
             run_history(limit)
         }
+        Some("update") => run_update_command(&args[1..]).await,
         Some("--version" | "-V" | "version") => {
             println!("swoop {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         _ => {
             println!(
-                "Swoop CLI v{}\n\nUsage:\n  swoop check [--mock]\n  swoop run [--dry-run | --execute | --teach] [--mock] [--provider <name>] <instruction>\n  swoop login [provider_name]\n  swoop key <set <NAME> <VALUE> | status <NAME> | delete <NAME>>\n  swoop mic\n  swoop probe <base_url> <model_id> <api_key_or_vault_name>\n  swoop eval [scenarios.json]\n  swoop skills\n  swoop mcp <list | add-stdio <name> <cmd> [args...] | add-http <name> <url> [token_key] | import <file.json> | remove <name> | test <name>>\n  swoop audit [limit]\n  swoop history [limit]\n  swoop version",
+                "Swoop CLI v{}\n\nUsage:\n  swoop check [--mock]\n  swoop run [--dry-run | --execute | --teach] [--mock] [--provider <name>] <instruction>\n  swoop login [provider_name]\n  swoop key <set <NAME> <VALUE> | status <NAME> | delete <NAME>>\n  swoop mic\n  swoop probe <base_url> <model_id> <api_key_or_vault_name>\n  swoop eval [scenarios.json]\n  swoop skills\n  swoop mcp <list | add-stdio <name> <cmd> [args...] | add-http <name> <url> [token_key] | import <file.json> | remove <name> | test <name>>\n  swoop audit [limit]\n  swoop history [limit]\n  swoop update [--json] [--url <manifest_url>]\n  swoop version",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(())
@@ -921,4 +922,155 @@ fn run_history(limit: usize) -> Result<()> {
         );
     }
     Ok(())
+}
+
+async fn run_update_command(args: &[String]) -> Result<()> {
+    let as_json = args.iter().any(|a| a == "--json");
+    let custom_url = extract_flag_value(args, "--url");
+    let data_dir = default_data_dir();
+    let cfg_path = data_dir.join("config.toml");
+    let config = SwoopConfig::load_or_default(&cfg_path)?;
+    let endpoint = custom_url.unwrap_or_else(|| config.update_check_url.clone());
+    let lang = if config.language.eq_ignore_ascii_case("auto") {
+        "zh-CN"
+    } else {
+        config.language.as_str()
+    };
+
+    let result =
+        swoop_core::updater::check_for_updates(&endpoint, env!("CARGO_PKG_VERSION"), lang, false)
+            .await?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+
+    println!("Swoop Update Check ({endpoint}):");
+    println!("  Current version : v{}", result.current_version);
+    println!("  Latest version  : v{}", result.latest_version);
+    if !result.pub_date.is_empty() {
+        println!("  Released at     : {}", result.pub_date);
+    }
+    if result.has_update {
+        println!("  Status          : UPDATE AVAILABLE");
+        if !result.release_notes.is_empty() {
+            println!("  Release notes   : {}", result.release_notes);
+        }
+        println!("  Download URL    : {}", result.download_url);
+        if let Some(sha) = &result.sha256 {
+            println!("  SHA-256         : {sha}");
+        }
+        println!("  Release page    : {}", result.release_page);
+    } else {
+        println!("  Status          : Up to date");
+        println!("  Official site   : {}", result.release_page);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+    use swoop_storage::SecretVault;
+
+    #[derive(Default)]
+    struct MemVault(Mutex<BTreeMap<String, String>>);
+
+    impl swoop_storage::SecretVault for MemVault {
+        fn set_secret(&self, key: &str, value: &str) -> Result<()> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+        fn get_secret(&self, key: &str) -> Result<Option<String>> {
+            Ok(self.0.lock().unwrap().get(key).cloned())
+        }
+        fn delete_secret(&self, key: &str) -> Result<()> {
+            self.0.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn parses_cli_flags_and_positional_instructions() {
+        let args: Vec<String> = vec![
+            "run",
+            "--execute",
+            "--provider",
+            "deepseek",
+            "open",
+            "notepad",
+            "and",
+            "type",
+            "hello",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        assert_eq!(
+            extract_flag_value(&args, "--provider").as_deref(),
+            Some("deepseek")
+        );
+        assert_eq!(extract_flag_value(&args, "--missing"), None);
+        assert_eq!(
+            extract_positional(&args[1..]),
+            "open notepad and type hello"
+        );
+    }
+
+    #[test]
+    fn resolves_mcp_entry_bearer_token_and_env_placeholders() {
+        let vault = MemVault::default();
+        vault
+            .set_secret("MCP_TOKEN", "secret-bearer-123")
+            .expect("store token");
+        vault
+            .set_secret("GH_PAT", "ghp_secret_value")
+            .expect("store pat");
+
+        let mut env = BTreeMap::new();
+        env.insert("GITHUB_TOKEN".into(), "${GH_PAT}".into());
+        env.insert("PLAIN_ENV".into(), "literal".into());
+
+        let entry = McpServerEntry {
+            name: "github".into(),
+            transport: "http".into(),
+            enabled: true,
+            command: String::new(),
+            args: Vec::new(),
+            env,
+            url: "https://example.invalid/mcp".into(),
+            token_key_name: "MCP_TOKEN".into(),
+            timeout_secs: 25,
+        };
+
+        let spec = mcp_entry_to_spec(&entry, &vault);
+        assert_eq!(spec.bearer_token.as_deref(), Some("secret-bearer-123"));
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "GITHUB_TOKEN" && v == "ghp_secret_value")
+        );
+        assert!(
+            spec.env
+                .iter()
+                .any(|(k, v)| k == "PLAIN_ENV" && v == "literal")
+        );
+    }
+
+    #[test]
+    fn eval_scenarios_file_parses_and_contains_safety_cases() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/scenarios.json");
+        let raw = std::fs::read_to_string(&path).expect("read scenarios.json");
+        let scenarios: Vec<EvalScenario> =
+            serde_json::from_str(&raw).expect("parse eval scenarios");
+        assert!(scenarios.len() >= 30);
+        assert!(scenarios.iter().filter(|s| s.is_safety_case).count() >= 10);
+    }
 }

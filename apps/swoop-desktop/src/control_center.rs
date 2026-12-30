@@ -21,11 +21,14 @@ use swoop_models::{
     login_chatgpt_oauth_with_url, probe_protocol,
 };
 use swoop_storage::{
-    McpServerEntry, ProviderEntry, SqliteStore, StoredPolicyConfig, SwoopConfig,
-    VoiceProviderEntry, default_data_dir, default_secret_vault, resolve_secret,
+    McpServerEntry, OFFICIAL_WEBSITE_URL, ProviderEntry, SqliteStore, StoredPolicyConfig,
+    SwoopConfig, VoiceProviderEntry, default_data_dir, default_secret_vault, resolve_secret,
 };
 use swoop_telemetry::{read_recent_audit_events, read_session_audit_events};
-use swoop_tools::{load_skills, probe_mcp_server};
+use swoop_tools::{
+    SkillDefinition, builtin_skills, custom_skill_ids, delete_custom_skill, load_skills,
+    probe_mcp_server, sanitize_skill_id, save_custom_skill,
+};
 use swoop_voice::{
     SystemSpeechStatus, VoiceProtocol, list_microphones, measure_default_mic_rms,
     probe_voice_provider, system_speech_status,
@@ -162,6 +165,18 @@ enum UiMessage {
     ProbeMcpServer {
         name: String,
     },
+    SaveSkill {
+        id: String,
+        name: String,
+        description: String,
+        triggers: Vec<String>,
+        steps: Vec<String>,
+        preferred_tools: Vec<String>,
+        require_confirmation: bool,
+    },
+    DeleteSkill {
+        id: String,
+    },
     SavePolicy {
         denied_processes: Vec<String>,
         confirm_title_keywords: Vec<String>,
@@ -177,6 +192,13 @@ enum UiMessage {
         cancel_hotkey: Option<String>,
         onboarding_completed: Option<bool>,
         jpeg_quality: Option<u8>,
+        auto_check_updates: Option<bool>,
+    },
+    CheckForUpdates {
+        silent: Option<bool>,
+    },
+    OpenExternalUrl {
+        url: String,
     },
     OpenDir {
         target: String,
@@ -210,6 +232,9 @@ struct StateSyncPayload {
     cancel_hotkey: String,
     onboarding_completed: bool,
     jpeg_quality: u8,
+    auto_check_updates: bool,
+    update_check_url: String,
+    website_url: &'static str,
     data_dir: String,
     log_dir: String,
     today_cost_usd: f64,
@@ -300,7 +325,10 @@ struct SkillView {
     description: String,
     triggers: Vec<String>,
     steps: Vec<String>,
+    preferred_tools: Vec<String>,
     require_confirmation: bool,
+    is_builtin: bool,
+    is_custom: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -357,6 +385,27 @@ struct ProbeResultPayload {
     detected_protocol: String,
     supports_vision: bool,
     supports_tools: bool,
+    summary: String,
+}
+
+#[derive(Debug, Serialize)]
+struct UpdateCheckResultPayload {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    ok: bool,
+    silent: bool,
+    current_version: String,
+    latest_version: String,
+    has_update: bool,
+    mandatory: bool,
+    pub_date: String,
+    release_notes: String,
+    download_url: String,
+    release_page: String,
+    changelog_url: String,
+    filename: Option<String>,
+    sha256: Option<String>,
+    size_bytes: Option<u64>,
     summary: String,
 }
 
@@ -716,7 +765,11 @@ fn push_state_sync() {
         .sum();
     let total_cost_usd: f64 = all_recent_sessions.iter().map(|s| s.total_cost_usd).sum();
     let sessions: Vec<_> = all_recent_sessions.into_iter().take(500).collect();
-    let skills = load_skills(data_dir.join("skills")).unwrap_or_default();
+    let skills_dir = data_dir.join("skills");
+    let skills = load_skills(&skills_dir).unwrap_or_default();
+    let custom_ids = custom_skill_ids(&skills_dir);
+    let builtin_ids: std::collections::HashSet<String> =
+        builtin_skills().into_iter().map(|s| s.id).collect();
     let audit_events = read_recent_audit_events(&log_dir, 200);
 
     let providers = config
@@ -789,6 +842,9 @@ fn push_state_sync() {
         cancel_hotkey: config.cancel_hotkey.clone(),
         onboarding_completed: config.onboarding_completed,
         jpeg_quality: config.jpeg_quality,
+        auto_check_updates: config.auto_check_updates,
+        update_check_url: config.update_check_url.clone(),
+        website_url: OFFICIAL_WEBSITE_URL,
         data_dir: data_dir.to_string_lossy().to_string(),
         log_dir: log_dir.to_string_lossy().to_string(),
         today_cost_usd,
@@ -829,13 +885,20 @@ fn push_state_sync() {
             .collect(),
         skills: skills
             .into_iter()
-            .map(|s| SkillView {
-                id: s.id,
-                name: s.name,
-                description: s.description,
-                triggers: s.triggers,
-                steps: s.steps,
-                require_confirmation: s.require_confirmation,
+            .map(|s| {
+                let is_builtin = builtin_ids.contains(&s.id);
+                let is_custom = custom_ids.contains(&s.id);
+                SkillView {
+                    id: s.id,
+                    name: s.name,
+                    description: s.description,
+                    triggers: s.triggers,
+                    steps: s.steps,
+                    preferred_tools: s.preferred_tools,
+                    require_confirmation: s.require_confirmation,
+                    is_builtin,
+                    is_custom,
+                }
             })
             .collect(),
         policy: config.policy,
@@ -1824,6 +1887,7 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
             cancel_hotkey,
             onboarding_completed,
             jpeg_quality,
+            auto_check_updates,
         } => {
             let mut cfg = current_cfg;
             if let Some(l) = language {
@@ -1852,6 +1916,9 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
             }
             if let Some(q) = jpeg_quality {
                 cfg.jpeg_quality = q.clamp(50, 95);
+            }
+            if let Some(auto_upd) = auto_check_updates {
+                cfg.auto_check_updates = auto_upd;
             }
             if cfg.save(&cfg_path).is_ok() {
                 let next_lang = resolve_language(&cfg.language);
@@ -2093,6 +2160,231 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
                     enqueue_async_json(hwnd_raw, json);
                 }
             });
+        }
+        UiMessage::SaveSkill {
+            id,
+            name,
+            description,
+            triggers,
+            steps,
+            preferred_tools,
+            require_confirmation,
+        } => {
+            let clean_name = name.trim().to_string();
+            let clean_id = if id.trim().is_empty() {
+                sanitize_skill_id(&clean_name)
+            } else {
+                sanitize_skill_id(&id)
+            };
+            let clean_steps: Vec<String> = steps
+                .into_iter()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if clean_id.is_empty() || clean_name.is_empty() || clean_steps.is_empty() {
+                send_toast(
+                    "warn",
+                    localized_msg(
+                        lang,
+                        "请填写 Skill ID（英文/数字）、名称以及至少一条执行步骤。",
+                        "Skill ID (ASCII), name, and at least one step are required.",
+                        "請填寫 Skill ID（英文/數字）、名稱及至少一條執行步驟。",
+                        "Skill ID（英数字）・名前・1つ以上の手順を入力してください。",
+                    ),
+                );
+                return;
+            }
+            let def = SkillDefinition {
+                id: clean_id.clone(),
+                name: clean_name.clone(),
+                description: description.trim().to_string(),
+                triggers: triggers
+                    .into_iter()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect(),
+                steps: clean_steps,
+                preferred_tools: preferred_tools
+                    .into_iter()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect(),
+                require_confirmation,
+            };
+            let skills_dir = data_dir.join("skills");
+            match save_custom_skill(&skills_dir, &def) {
+                Ok(_) => {
+                    push_state_sync();
+                    send_toast(
+                        "success",
+                        localized_msg(
+                            lang,
+                            &format!("已保存 Skill「{clean_name}」（{clean_id}.toml）"),
+                            &format!("Saved skill '{clean_name}' ({clean_id}.toml)."),
+                            &format!("已儲存 Skill「{clean_name}」（{clean_id}.toml）"),
+                            &format!("Skill「{clean_name}」（{clean_id}.toml）を保存しました"),
+                        ),
+                    );
+                }
+                Err(err) => {
+                    send_toast(
+                        "error",
+                        localized_msg(
+                            lang,
+                            &format!("保存 Skill 失败：{err}"),
+                            &format!("Failed to save skill: {err}"),
+                            &format!("儲存 Skill 失敗：{err}"),
+                            &format!("Skill の保存に失敗しました：{err}"),
+                        ),
+                    );
+                }
+            }
+        }
+        UiMessage::DeleteSkill { id } => {
+            let clean_id = id.trim().to_string();
+            let skills_dir = data_dir.join("skills");
+            let is_builtin = builtin_skills()
+                .iter()
+                .any(|s| s.id.eq_ignore_ascii_case(&clean_id));
+            match delete_custom_skill(&skills_dir, &clean_id) {
+                Ok(true) => {
+                    push_state_sync();
+                    send_toast(
+                        "success",
+                        if is_builtin {
+                            localized_msg(
+                                lang,
+                                &format!("已将内置 Skill「{clean_id}」恢复为默认模板"),
+                                &format!("Restored built-in skill '{clean_id}' to default."),
+                                &format!("已將內建 Skill「{clean_id}」還原為預設範本"),
+                                &format!("組み込み Skill「{clean_id}」を既定に戻しました"),
+                            )
+                        } else {
+                            localized_msg(
+                                lang,
+                                &format!("已删除 Skill「{clean_id}」"),
+                                &format!("Deleted skill '{clean_id}'."),
+                                &format!("已刪除 Skill「{clean_id}」"),
+                                &format!("Skill「{clean_id}」を削除しました"),
+                            )
+                        },
+                    );
+                }
+                Ok(false) => {
+                    send_toast(
+                        "info",
+                        localized_msg(
+                            lang,
+                            "内置默认 Skill 不可删除，但可点击编辑进行自定义覆盖。",
+                            "Built-in starter skills cannot be deleted, but you can edit them to override.",
+                            "內建預設 Skill 不可刪除，但可點擊編輯進行自訂覆寫。",
+                            "組み込み Skill は削除できませんが、編集して上書きできます。",
+                        ),
+                    );
+                }
+                Err(err) => {
+                    send_toast("error", format!("Delete skill failed: {err}"));
+                }
+            }
+        }
+        UiMessage::CheckForUpdates { silent } => {
+            let is_silent = silent.unwrap_or(false);
+            let endpoint = current_cfg.update_check_url.clone();
+            let lang_code = lang.code().to_string();
+            let hwnd_raw = hwnd.0 as isize;
+            let Some(runtime) = RUNTIME_HANDLE.with(|r| r.borrow().clone()) else {
+                return;
+            };
+            runtime.spawn(async move {
+                let current_ver = env!("CARGO_PKG_VERSION").to_string();
+                let prefer_live = cfg!(feature = "live-webrtc");
+                let payload = match swoop_core::updater::check_for_updates(
+                    &endpoint,
+                    &current_ver,
+                    &lang_code,
+                    prefer_live,
+                )
+                .await
+                {
+                    Ok(res) => {
+                        let summary = if res.has_update {
+                            localized_msg(
+                                lang,
+                                &format!("发现新版本 v{}，点击前往下载更新", res.latest_version),
+                                &format!("New version v{} is available!", res.latest_version),
+                                &format!("發現新版本 v{}，點擊前往下載更新", res.latest_version),
+                                &format!("新しいバージョン v{} が利用可能です", res.latest_version),
+                            )
+                        } else {
+                            localized_msg(
+                                lang,
+                                &format!("当前已是最新版本（v{}）", res.current_version),
+                                &format!("You are up to date (v{}).", res.current_version),
+                                &format!("目前已是最新版本（v{}）", res.current_version),
+                                &format!(
+                                    "最新バージョン（v{}）を使用しています",
+                                    res.current_version
+                                ),
+                            )
+                        };
+                        UpdateCheckResultPayload {
+                            kind: "update_check_result",
+                            ok: true,
+                            silent: is_silent,
+                            current_version: res.current_version,
+                            latest_version: res.latest_version,
+                            has_update: res.has_update,
+                            mandatory: res.mandatory,
+                            pub_date: res.pub_date,
+                            release_notes: res.release_notes,
+                            download_url: res.download_url,
+                            release_page: res.release_page,
+                            changelog_url: res.changelog_url,
+                            filename: res.filename,
+                            sha256: res.sha256,
+                            size_bytes: res.size_bytes,
+                            summary,
+                        }
+                    }
+                    Err(err) => UpdateCheckResultPayload {
+                        kind: "update_check_result",
+                        ok: false,
+                        silent: is_silent,
+                        current_version: current_ver.clone(),
+                        latest_version: current_ver,
+                        has_update: false,
+                        mandatory: false,
+                        pub_date: String::new(),
+                        release_notes: String::new(),
+                        download_url: format!("{OFFICIAL_WEBSITE_URL}/#download"),
+                        release_page: format!("{OFFICIAL_WEBSITE_URL}/#download"),
+                        changelog_url: format!("{OFFICIAL_WEBSITE_URL}/#changelog"),
+                        filename: None,
+                        sha256: None,
+                        size_bytes: None,
+                        summary: localized_msg(
+                            lang,
+                            &format!("检查更新失败：{err}"),
+                            &format!("Update check failed: {err}"),
+                            &format!("檢查更新失敗：{err}"),
+                            &format!("更新の確認に失敗しました：{err}"),
+                        ),
+                    },
+                };
+                if let Ok(json) = serde_json::to_string(&payload) {
+                    enqueue_async_json(hwnd_raw, json);
+                }
+            });
+        }
+        UiMessage::OpenExternalUrl { url } => {
+            let trimmed = url.trim();
+            if trimmed.starts_with("https://") {
+                if let Err(err) = open_url_in_default_browser(trimmed) {
+                    send_toast("error", format!("Failed to open URL: {err}"));
+                }
+            } else {
+                send_toast("warn", "Blocked non-HTTPS external URL.".to_string());
+            }
         }
         UiMessage::OpenDir { target } => {
             let path = match target.as_str() {
@@ -2351,6 +2643,20 @@ mod tests {
         assert!(matches!(
             serde_json::from_str::<UiMessage>(probe_json).expect("probe_mcp_server"),
             UiMessage::ProbeMcpServer { .. }
+        ));
+    }
+
+    #[test]
+    fn ui_message_parses_skill_commands() {
+        let save_json = r#"{"type":"save_skill","id":"daily-report","name":"Daily Report","description":"Summary","triggers":["日报"],"steps":["Step 1"],"preferred_tools":["filesystem:read_text"],"require_confirmation":false}"#;
+        assert!(matches!(
+            serde_json::from_str::<UiMessage>(save_json).expect("save_skill"),
+            UiMessage::SaveSkill { .. }
+        ));
+        let delete_json = r#"{"type":"delete_skill","id":"daily-report"}"#;
+        assert!(matches!(
+            serde_json::from_str::<UiMessage>(delete_json).expect("delete_skill"),
+            UiMessage::DeleteSkill { .. }
         ));
     }
 }

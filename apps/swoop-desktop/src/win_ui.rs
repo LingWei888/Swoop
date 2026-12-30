@@ -8,7 +8,7 @@
 
 use crate::command_box;
 use crate::control_center;
-use crate::i18n::{Lang, native_strings, resolve_language};
+use crate::i18n::{Lang, active_lang, native_strings, pick, resolve_language, set_active_lang};
 use crate::live_collaboration::{LiveCollaboration, MicrophoneLease};
 use crate::overlay::{ConfirmPromptHandle, MarkShape, OverlayHandle, parse_mark_shape_and_label};
 use crate::theme::{
@@ -507,16 +507,57 @@ impl AnnotationTrackerService {
     }
 }
 
-fn format_confirm_title(req: &ConfirmationRequest) -> String {
+fn format_confirm_title(req: &ConfirmationRequest, lang: Lang) -> String {
     match &req.action {
-        AgentAction::Click { double: true, .. } => "确认双击操作".into(),
-        AgentAction::Click { .. } => "确认点击操作".into(),
-        AgentAction::PressHotkey { keys } => format!("确认快捷键 {}", keys.join("+")),
+        AgentAction::Click { double: true, .. } => pick(
+            lang,
+            "确认双击操作",
+            "Confirm Double-Click",
+            "確認雙擊操作",
+            "ダブルクリックの確認",
+        )
+        .into(),
+        AgentAction::Click { .. } => pick(
+            lang,
+            "确认点击操作",
+            "Confirm Click",
+            "確認點擊操作",
+            "クリックの確認",
+        )
+        .into(),
+        AgentAction::PressHotkey { keys } => {
+            let combo = keys.join("+");
+            match lang {
+                Lang::ZhCn => format!("确认快捷键 {combo}"),
+                Lang::EnUs => format!("Confirm Hotkey {combo}"),
+                Lang::ZhTw => format!("確認快捷鍵 {combo}"),
+                Lang::JaJp => format!("ショートカット確認 {combo}"),
+            }
+        }
         AgentAction::InvokeTool {
             server, tool_name, ..
-        } => format!("确认工具 {server}:{tool_name}"),
-        AgentAction::TypeText { .. } => "确认输入操作".into(),
-        _ => "高危操作确认".into(),
+        } => match lang {
+            Lang::ZhCn => format!("确认工具 {server}:{tool_name}"),
+            Lang::EnUs => format!("Confirm Tool {server}:{tool_name}"),
+            Lang::ZhTw => format!("確認工具 {server}:{tool_name}"),
+            Lang::JaJp => format!("ツール実行確認 {server}:{tool_name}"),
+        },
+        AgentAction::TypeText { .. } => pick(
+            lang,
+            "确认输入操作",
+            "Confirm Text Input",
+            "確認輸入操作",
+            "文字入力の確認",
+        )
+        .into(),
+        _ => pick(
+            lang,
+            "高危操作确认",
+            "High-Risk Confirmation",
+            "高危操作確認",
+            "高リスク操作の確認",
+        )
+        .into(),
     }
 }
 
@@ -718,10 +759,23 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
             {
                 cp.resolve(approved);
                 if let Some(ov) = &state.overlay {
+                    let lang = active_lang();
                     let msg = if approved {
-                        "已语音确认，继续执行"
+                        pick(
+                            lang,
+                            "已语音确认，继续执行",
+                            "Voice confirmed, continuing",
+                            "已語音確認，繼續執行",
+                            "音声で承認しました。続行します",
+                        )
                     } else {
-                        "已语音取消该高危操作"
+                        pick(
+                            lang,
+                            "已语音取消该高危操作",
+                            "High-risk action cancelled by voice",
+                            "已語音取消該高危操作",
+                            "音声で高リスク操作をキャンセルしました",
+                        )
                     };
                     ov.show_toast(msg, !approved, 2200);
                 }
@@ -730,7 +784,13 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
             let ev = state.steering.submit_live_input(&trimmed);
             info!(event = ?ev, "forwarded live input to active task steering controller");
             if let Some(ov) = &state.overlay {
-                ov.show_toast(format!("已实时改口：{trimmed}"), false, 2400);
+                let msg = match active_lang() {
+                    Lang::ZhCn => format!("已实时改口：{trimmed}"),
+                    Lang::EnUs => format!("Steered live: {trimmed}"),
+                    Lang::ZhTw => format!("已即時改口：{trimmed}"),
+                    Lang::JaJp => format!("指示を途中変更：{trimmed}"),
+                };
+                ov.show_toast(msg, false, 2400);
             }
             return None;
         }
@@ -858,7 +918,13 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
             .with_preference_observer(Arc::new(move |pref: &str| {
                 save_user_preference(&store_for_pref, pref);
                 if let Some(ov) = &ov_for_pref {
-                    ov.show_toast(format!("已记住你的偏好：{pref}"), false, 2400);
+                    let msg = match active_lang() {
+                        Lang::ZhCn => format!("已记住你的偏好：{pref}"),
+                        Lang::EnUs => format!("Saved preference: {pref}"),
+                        Lang::ZhTw => format!("已記住你的偏好：{pref}"),
+                        Lang::JaJp => format!("設定を記憶しました：{pref}"),
+                    };
+                    ov.show_toast(msg, false, 2400);
                 }
             }))
             .with_aim_observer(AimHook(Arc::new(move |pt| {
@@ -892,13 +958,26 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                             &mut anchor,
                         );
                     }
+                    let lang = active_lang();
                     let (risk_label, is_critical) = match req.risk {
-                        RiskLevel::Critical => ("极高危".to_string(), true),
-                        RiskLevel::High => ("高危".to_string(), false),
-                        RiskLevel::Medium => ("中危".to_string(), false),
-                        RiskLevel::Low => ("确认".to_string(), false),
+                        RiskLevel::Critical => (
+                            pick(lang, "极高危", "CRITICAL", "極高危", "重大リスク").to_string(),
+                            true,
+                        ),
+                        RiskLevel::High => (
+                            pick(lang, "高危", "HIGH", "高危", "高リスク").to_string(),
+                            false,
+                        ),
+                        RiskLevel::Medium => (
+                            pick(lang, "中危", "MEDIUM", "中危", "中リスク").to_string(),
+                            false,
+                        ),
+                        RiskLevel::Low => (
+                            pick(lang, "确认", "CONFIRM", "確認", "確認").to_string(),
+                            false,
+                        ),
                     };
-                    let title = format_confirm_title(&req);
+                    let title = format_confirm_title(&req, lang);
                     let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
                     cp.show(
                         anchor,
@@ -910,7 +989,13 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                     );
                     if let Some(ov) = &ov {
                         ov.show_toast(
-                            "检测到高危操作：请在悬浮球旁点击确认或口头回复「确认/取消」",
+                            pick(
+                                lang,
+                                "检测到高危操作：请在悬浮球旁点击确认或口头回复「确认/取消」",
+                                "High-risk action: click Approve/Cancel beside the orb or say 'confirm/cancel'",
+                                "偵測到高危操作：請在懸浮球旁點擊確認或口頭回覆「確認/取消」",
+                                "高リスク操作を検出：バッジ横のボタンまたは音声で「はい/キャンセル」と応答してください",
+                            ),
                             false,
                             60_000,
                         );
@@ -980,7 +1065,13 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                                 ts.track_mark(mark_id, pt, 180_000);
                             }
                             ov.show_toast(
-                                "教学指路中：请按高亮框自行操作（双击 Esc 退出）",
+                                pick(
+                                    active_lang(),
+                                    "教学指路中：请按高亮框自行操作（双击 Esc 退出）",
+                                    "Teach Mode: follow the highlight to click yourself (Double-Esc to exit)",
+                                    "教學指路中：請依高亮框自行操作（雙擊 Esc 退出）",
+                                    "ティーチモード：ハイライト箇所をご自身で操作してください（Esc×2で終了）",
+                                ),
                                 false,
                                 180_000,
                             );
@@ -995,7 +1086,17 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                     }
                     if let Some(ov) = &ov_for_teach {
                         ov.clear();
-                        ov.show_toast("已检测到操作，正在观察界面变化…", false, 2_500);
+                        ov.show_toast(
+                            pick(
+                                active_lang(),
+                                "已检测到操作，正在观察界面变化…",
+                                "Action detected, observing screen update…",
+                                "已偵測到操作，正在觀察畫面變化…",
+                                "操作を検出しました。画面変化を確認中…",
+                            ),
+                            false,
+                            2_500,
+                        );
                     }
                 }
                 TeachEvent::ClearGuide => {
@@ -1122,7 +1223,13 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
                 }
                 error!(error = %format!("{err:#}"), "desktop task failed");
                 if let Some(ov) = &overlay {
-                    ov.show_toast(format!("执行失败：{err:#}"), true, 6000);
+                    let msg = match active_lang() {
+                        Lang::ZhCn => format!("执行失败：{err:#}"),
+                        Lang::EnUs => format!("Execution failed: {err:#}"),
+                        Lang::ZhTw => format!("執行失敗：{err:#}"),
+                        Lang::JaJp => format!("実行エラー：{err:#}"),
+                    };
+                    ov.show_toast(msg, true, 6000);
                 }
                 agent_state.store(encode_state(AgentState::Error), Ordering::SeqCst);
                 unsafe {
@@ -1201,7 +1308,13 @@ async fn transcribe_voice_segments(
             Err(err) => {
                 warn!(error = %err, "voice model client initialization failed");
                 if let Some(ov) = &overlay {
-                    ov.show_toast(format!("语音识别初始化失败：{err}"), true, 4200);
+                    let msg = match active_lang() {
+                        Lang::ZhCn => format!("语音识别初始化失败：{err}"),
+                        Lang::EnUs => format!("Voice recognition init failed: {err}"),
+                        Lang::ZhTw => format!("語音辨識初始化失敗：{err}"),
+                        Lang::JaJp => format!("音声認識の初期化に失敗：{err}"),
+                    };
+                    ov.show_toast(msg, true, 4200);
                 }
                 None
             }
@@ -1225,14 +1338,29 @@ async fn transcribe_voice_segments(
         .await;
         let transcript = match transcript {
             Ok(inner) => inner,
-            Err(_) => Err(anyhow::anyhow!("语音识别超时，请重试")),
+            Err(_) => Err(anyhow::anyhow!(
+                "{}",
+                pick(
+                    active_lang(),
+                    "语音识别超时，请重试",
+                    "Voice recognition timed out, please try again",
+                    "語音辨識逾時，請重試",
+                    "音声認識がタイムアウトしました。もう一度お試しください",
+                )
+            )),
         };
         match transcript {
             Ok(text) if !text.trim().is_empty() => {
                 let clean = text.trim().to_string();
                 info!(text = %clean, "voice transcript recognized");
                 if let Some(ov) = &overlay {
-                    ov.show_toast(format!("听到：「{clean}」"), false, 2600);
+                    let msg = match active_lang() {
+                        Lang::ZhCn => format!("听到：「{clean}」"),
+                        Lang::EnUs => format!("Heard: \"{clean}\""),
+                        Lang::ZhTw => format!("聽到：「{clean}」"),
+                        Lang::JaJp => format!("認識結果：「{clean}」"),
+                    };
+                    ov.show_toast(msg, false, 2600);
                 }
                 dispatch_voice_text(ball_hwnd_raw, clean);
             }
@@ -1242,13 +1370,29 @@ async fn transcribe_voice_segments(
                     "voice transcript returned empty"
                 );
                 if let Some(ov) = &overlay {
-                    ov.show_toast("未识别到清晰语音，请再试一次", true, 2400);
+                    ov.show_toast(
+                        pick(
+                            active_lang(),
+                            "未识别到清晰语音，请再试一次",
+                            "No clear speech detected, please try again",
+                            "未辨識到清晰語音，請再試一次",
+                            "明瞭な音声を認識できませんでした。もう一度お試しください",
+                        ),
+                        true,
+                        2400,
+                    );
                 }
             }
             Err(err) => {
                 warn!(error = %err, "voice transcription failed");
                 if let Some(ov) = &overlay {
-                    ov.show_toast(format!("语音识别失败：{err}"), true, 4200);
+                    let msg = match active_lang() {
+                        Lang::ZhCn => format!("语音识别失败：{err}"),
+                        Lang::EnUs => format!("Voice transcription failed: {err}"),
+                        Lang::ZhTw => format!("語音辨識失敗：{err}"),
+                        Lang::JaJp => format!("音声文字起こしに失敗：{err}"),
+                    };
+                    ov.show_toast(msg, true, 4200);
                 }
             }
         }
@@ -1425,12 +1569,28 @@ async fn run_realtime_voice_session(
                             info!(%trigger, "speculative partial speech retracted");
                             speculative_opened_app = None;
                             if let Some(ov) = &overlay {
-                                ov.show_toast("已撤回前半句指令", false, 1600);
+                                ov.show_toast(
+                                    pick(
+                                        active_lang(),
+                                        "已撤回前半句指令",
+                                        "Retracted earlier partial command",
+                                        "已撤回前半句指令",
+                                        "直前の音声指示を取り消しました",
+                                    ),
+                                    false,
+                                    1600,
+                                );
                             }
                         }
                         SteeringEvent::SpeculativeUpdate { open_utterance, .. } => {
                             if let Some(ov) = &overlay {
-                                ov.show_toast(format!("识别中：「{open_utterance}」"), false, 1200);
+                                let msg = match active_lang() {
+                                    Lang::ZhCn => format!("识别中：「{open_utterance}」"),
+                                    Lang::EnUs => format!("Transcribing: \"{open_utterance}\""),
+                                    Lang::ZhTw => format!("辨識中：「{open_utterance}」"),
+                                    Lang::JaJp => format!("認識中：「{open_utterance}」"),
+                                };
+                                ov.show_toast(msg, false, 1200);
                             }
                             let idle = SHARED_TASK_RUNNING
                                 .get()
@@ -1448,7 +1608,13 @@ async fn run_realtime_voice_session(
                                 speculative_opened_app = Some(app.clone());
                                 info!(%app, "speculatively opening app while user is still speaking");
                                 if let Some(ov) = &overlay {
-                                    ov.show_toast(format!("抢跑打开：{app}…"), false, 1800);
+                                    let msg = match active_lang() {
+                                        Lang::ZhCn => format!("抢跑打开：{app}…"),
+                                        Lang::EnUs => format!("Pre-launching: {app}…"),
+                                        Lang::ZhTw => format!("搶先開啟：{app}…"),
+                                        Lang::JaJp => format!("先行起動：{app}…"),
+                                    };
+                                    ov.show_toast(msg, false, 1800);
                                 }
                                 tokio::spawn(async move {
                                     let _ = plat.execute_action(&action, false).await;
@@ -1458,7 +1624,13 @@ async fn run_realtime_voice_session(
                         _ => {}
                     }
                 } else if let Some(ov) = &overlay {
-                    ov.show_toast(format!("识别中：「{text}」"), false, 1200);
+                    let msg = match active_lang() {
+                        Lang::ZhCn => format!("识别中：「{text}」"),
+                        Lang::EnUs => format!("Transcribing: \"{text}\""),
+                        Lang::ZhTw => format!("辨識中：「{text}」"),
+                        Lang::JaJp => format!("認識中：「{text}」"),
+                    };
+                    ov.show_toast(msg, false, 1200);
                 }
             }
             RealtimeVoiceEvent::Partial(_) => {}
@@ -1475,11 +1647,23 @@ async fn run_realtime_voice_session(
                 });
                 if already_done {
                     if let Some(ov) = &overlay {
-                        ov.show_toast(format!("已打开：「{text}」"), false, 2200);
+                        let msg = match active_lang() {
+                            Lang::ZhCn => format!("已打开：「{text}」"),
+                            Lang::EnUs => format!("Opened: \"{text}\""),
+                            Lang::ZhTw => format!("已開啟：「{text}」"),
+                            Lang::JaJp => format!("起動済み：「{text}」"),
+                        };
+                        ov.show_toast(msg, false, 2200);
                     }
                 } else {
                     if let Some(ov) = &overlay {
-                        ov.show_toast(format!("听到：「{text}」"), false, 2600);
+                        let msg = match active_lang() {
+                            Lang::ZhCn => format!("听到：「{text}」"),
+                            Lang::EnUs => format!("Heard: \"{text}\""),
+                            Lang::ZhTw => format!("聽到：「{text}」"),
+                            Lang::JaJp => format!("認識結果：「{text}」"),
+                        };
+                        ov.show_toast(msg, false, 2600);
                     }
                     dispatch_voice_text(ball_hwnd_raw, text);
                 }
@@ -1488,7 +1672,13 @@ async fn run_realtime_voice_session(
             RealtimeVoiceEvent::Error(message) => {
                 warn!(error = %message, "realtime ASR provider returned an error event");
                 if let Some(ov) = &overlay {
-                    ov.show_toast(format!("实时语音识别失败：{message}"), true, 4200);
+                    let msg = match active_lang() {
+                        Lang::ZhCn => format!("实时语音识别失败：{message}"),
+                        Lang::EnUs => format!("Realtime ASR failed: {message}"),
+                        Lang::ZhTw => format!("即時語音辨識失敗：{message}"),
+                        Lang::JaJp => format!("リアルタイム音声認識に失敗：{message}"),
+                    };
+                    ov.show_toast(msg, true, 4200);
                 }
             }
         }
@@ -1499,7 +1689,14 @@ async fn run_realtime_voice_session(
                 let _ = steering.finish_speech(&fallback_final);
             }
             if let Some(ov) = &overlay {
-                ov.show_toast(format!("听到：「{}」", fallback_final.trim()), false, 2600);
+                let trimmed = fallback_final.trim();
+                let msg = match active_lang() {
+                    Lang::ZhCn => format!("听到：「{trimmed}」"),
+                    Lang::EnUs => format!("Heard: \"{trimmed}\""),
+                    Lang::ZhTw => format!("聽到：「{trimmed}」"),
+                    Lang::JaJp => format!("認識結果：「{trimmed}」"),
+                };
+                ov.show_toast(msg, false, 2600);
             }
             dispatch_voice_text(ball_hwnd_raw, fallback_final.trim().to_string());
             true
@@ -1527,7 +1724,17 @@ fn run_voice_capture_session(
     let cfg = SwoopConfig::load_or_default(data_dir.join("config.toml")).unwrap_or_default();
     if cfg.voice.engine == "disabled" {
         if let Some(ov) = overlay {
-            ov.show_toast("语音识别已关闭，请在控制中心开启后重试", true, 3000);
+            ov.show_toast(
+                pick(
+                    resolve_language(&cfg.language),
+                    "语音识别已关闭，请在控制中心开启后重试",
+                    "Voice recognition is disabled. Enable it in Control Center first.",
+                    "語音辨識已關閉，請在控制中心開啟後重試",
+                    "音声認識は無効です。コントロールセンターで有効にしてください。",
+                ),
+                true,
+                3000,
+            );
         }
         while is_active() {
             std::thread::sleep(Duration::from_millis(40));
@@ -1661,7 +1868,13 @@ fn run_voice_capture_session(
         Err(err) => {
             warn!(error = %err, "microphone capture failed");
             if let Some(ov) = overlay {
-                ov.show_toast(format!("麦克风录音失败：{err}"), true, 3600);
+                let msg = match lang {
+                    Lang::ZhCn => format!("麦克风录音失败：{err}"),
+                    Lang::EnUs => format!("Microphone recording failed: {err}"),
+                    Lang::ZhTw => format!("麥克風錄音失敗：{err}"),
+                    Lang::JaJp => format!("マイク録音に失敗：{err}"),
+                };
+                ov.show_toast(msg, true, 3600);
             }
             return;
         }
@@ -1669,7 +1882,17 @@ fn run_voice_capture_session(
 
     if segment.duration_ms < 250 {
         if let Some(ov) = overlay {
-            ov.show_toast("按住或录音时间太短，请再试一次", true, 2200);
+            ov.show_toast(
+                pick(
+                    lang,
+                    "按住或录音时间太短，请再试一次",
+                    "Recording was too short, please hold longer and try again",
+                    "按住或錄音時間太短，請再試一次",
+                    "録音時間が短すぎます。もう一度長めに話してください",
+                ),
+                true,
+                2200,
+            );
         }
         return;
     }
@@ -1685,7 +1908,13 @@ fn run_voice_capture_session(
         if rms < 0.0012 {
             if let Some(ov) = overlay {
                 ov.show_toast(
-                    "未检测到麦克风声音（音量过低或已静音），请检查输入设备",
+                    pick(
+                        lang,
+                        "未检测到麦克风声音（音量过低或已静音），请检查输入设备",
+                        "No microphone audio detected (too quiet or muted). Check your input device.",
+                        "未偵測到麥克風聲音（音量過低或已靜音），請檢查輸入裝置",
+                        "マイク音声を検出できません（音量が低すぎるかミュート中）。入力デバイスを確認してください。",
+                    ),
                     true,
                     3200,
                 );
@@ -1866,7 +2095,13 @@ fn spawn_open_mic_thread(
                                 if !utterance.is_empty() =>
                             {
                                 if let Some(ov) = &ov_for_rx {
-                                    ov.show_toast(format!("听到：「{utterance}」"), false, 2400);
+                                    let msg = match active_lang() {
+                                        Lang::ZhCn => format!("听到：「{utterance}」"),
+                                        Lang::EnUs => format!("Heard: \"{utterance}\""),
+                                        Lang::ZhTw => format!("聽到：「{utterance}」"),
+                                        Lang::JaJp => format!("認識結果：「{utterance}」"),
+                                    };
+                                    ov.show_toast(msg, false, 2400);
                                 }
                                 dispatch_voice_text(ball_hwnd_raw, utterance);
                             }
@@ -2003,9 +2238,16 @@ pub fn run_desktop_ui(runtime: tokio::runtime::Handle) -> Result<()> {
         let cached_hover = rasterize_butterfly_bgra(canvas_px, 0, theme, true, 0.0, 0.0, false);
         blit_layered_bgra(ball_hwnd, canvas_px, &cached_idle);
 
+        set_active_lang(lang);
         add_or_update_tray_icon(ball_hwnd, hinstance, lang, false)?;
         let overlay = OverlayHandle::create(hinstance);
+        if let Some(ov) = &overlay {
+            ov.set_theme(theme);
+        }
         let confirm_prompt = ConfirmPromptHandle::create(hinstance);
+        if let Some(cp) = &confirm_prompt {
+            cp.set_theme_and_lang(theme, lang);
+        }
         let tracker_service = overlay
             .clone()
             .map(|ov| AnnotationTrackerService::spawn(runtime.clone(), platform.clone(), ov));
@@ -2145,11 +2387,18 @@ fn sync_all_surfaces() {
         SwoopConfig::load_or_default(default_data_dir().join("config.toml")).unwrap_or_default();
     let new_lang = resolve_language(&cfg.language);
     let new_theme = resolve_theme(&cfg.theme);
+    set_active_lang(new_lang);
 
     let snapshot = UI_STATE.with(|cell| {
         let mut guard = cell.borrow_mut();
         let s = guard.as_mut()?;
         s.lang = new_lang;
+        if let Some(ov) = &s.overlay {
+            ov.set_theme(new_theme);
+        }
+        if let Some(cp) = &s.confirm_prompt {
+            cp.set_theme_and_lang(new_theme, new_lang);
+        }
         if s.theme != new_theme {
             s.theme = new_theme;
             s.cached_idle =
@@ -3058,7 +3307,17 @@ unsafe extern "system" fn ball_wnd_proc(
                                 ts.clear();
                             }
                             if let Some(ov) = &s.overlay {
-                                ov.show_toast("已急停当前任务", true, 2400);
+                                ov.show_toast(
+                                    pick(
+                                        s.lang,
+                                        "已急停当前任务",
+                                        "Emergency stop triggered",
+                                        "已急停目前任務",
+                                        "現在のタスクを緊急停止しました",
+                                    ),
+                                    true,
+                                    2400,
+                                );
                             }
                         }
                     });
