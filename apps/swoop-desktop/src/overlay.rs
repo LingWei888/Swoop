@@ -8,6 +8,8 @@
 #![cfg(target_os = "windows")]
 #![allow(unsafe_code)]
 
+use crate::i18n::{Lang, native_strings};
+use crate::theme::ResolvedTheme;
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -107,6 +109,7 @@ struct OverlayState {
     next_mark_id: u64,
     marks: Vec<ActiveMark>,
     toast: Option<ActiveToast>,
+    theme: ResolvedTheme,
     screen_x: i32,
     screen_y: i32,
     screen_w: i32,
@@ -122,6 +125,7 @@ impl Default for OverlayState {
             next_mark_id: 1,
             marks: Vec::new(),
             toast: None,
+            theme: ResolvedTheme::Dark,
             screen_x: 0,
             screen_y: 0,
             screen_w: 1920,
@@ -159,6 +163,7 @@ impl OverlayHandle {
                     next_mark_id: 1,
                     marks: Vec::new(),
                     toast: None,
+                    theme: ResolvedTheme::Dark,
                     screen_x: 0,
                     screen_y: 0,
                     screen_w,
@@ -202,13 +207,43 @@ impl OverlayHandle {
 
             let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             // Pre-initialize a 1x1 fully transparent layered surface so showing never flashes gray.
-            render_overlay_region(hwnd, 0, 0, 1, 1, 0, 0, screen_w, screen_h, &[], None);
+            render_overlay_region(
+                hwnd,
+                0,
+                0,
+                1,
+                1,
+                0,
+                0,
+                screen_w,
+                screen_h,
+                &[],
+                None,
+                ResolvedTheme::Dark,
+            );
             let _ = SetTimer(Some(hwnd), TIMER_EXPIRE_ID, 250, None);
 
             Some(Self {
                 hwnd_raw: hwnd.0 as isize,
                 state,
             })
+        }
+    }
+
+    /// Synchronize light/dark theme for callout pills and status toasts.
+    pub fn set_theme(&self, theme: ResolvedTheme) {
+        let mut changed = false;
+        if let Ok(mut guard) = self.state.lock()
+            && guard.theme != theme
+        {
+            guard.theme = theme;
+            if !guard.marks.is_empty() || guard.toast.is_some() {
+                guard.dirty = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.notify_refresh();
         }
     }
 
@@ -453,6 +488,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 guard.screen_h,
                                 Vec::new(),
                                 None,
+                                guard.theme,
                                 guard.visible,
                                 guard.visible,
                                 Some(ms),
@@ -471,6 +507,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                         guard.screen_h,
                         guard.marks.clone(),
                         guard.toast.clone(),
+                        guard.theme,
                         was_visible,
                         now_visible,
                         timer_change,
@@ -485,6 +522,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 sh,
                 marks,
                 toast,
+                theme,
                 was_visible,
                 now_visible,
                 timer_change,
@@ -517,6 +555,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 sh,
                                 &marks,
                                 toast.as_ref(),
+                                theme,
                             );
                             if !was_visible {
                                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -590,6 +629,7 @@ unsafe fn render_overlay_region(
     sh: i32,
     marks: &[ActiveMark],
     toast: Option<&ActiveToast>,
+    theme: ResolvedTheme,
 ) {
     let screen_dc = unsafe { GetDC(None) };
     if screen_dc.is_invalid() {
@@ -633,7 +673,7 @@ unsafe fn render_overlay_region(
     let prev = unsafe { SelectObject(mem_dc, dib.into()) };
 
     if !marks.is_empty() || toast.is_some() {
-        unsafe { paint_marks_d2d(mem_dc, rx, ry, rw, rh, sw, sh, marks, toast) };
+        unsafe { paint_marks_d2d(mem_dc, rx, ry, rw, rh, sw, sh, marks, toast, theme) };
     }
 
     let dst_pt = POINT {
@@ -701,6 +741,7 @@ unsafe fn paint_marks_d2d(
     sh: i32,
     marks: &[ActiveMark],
     toast: Option<&ActiveToast>,
+    theme: ResolvedTheme,
 ) {
     let Some(factory) = ensure_d2d_factory() else {
         return;
@@ -820,39 +861,51 @@ unsafe fn paint_marks_d2d(
                     None,
                 )
                 .ok();
-            let pill_bg = rt
-                .CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
+            let (pill_bg_c, pill_border_c, text_c) = match theme {
+                ResolvedTheme::Light => (
+                    D2D1_COLOR_F {
+                        r: 0.985,
+                        g: 0.988,
+                        b: 0.996,
+                        a: 0.95 * a,
+                    },
+                    D2D1_COLOR_F {
+                        r: 0.008,
+                        g: 0.518,
+                        b: 0.780,
+                        a: 0.45 * a,
+                    },
+                    D2D1_COLOR_F {
+                        r: 0.094,
+                        g: 0.094,
+                        b: 0.106,
+                        a,
+                    },
+                ),
+                ResolvedTheme::Dark => (
+                    D2D1_COLOR_F {
                         r: 0.094,
                         g: 0.106,
                         b: 0.133,
                         a: 0.92 * a,
                     },
-                    None,
-                )
-                .ok();
-            let pill_border = rt
-                .CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
+                    D2D1_COLOR_F {
                         r: 0.220,
                         g: 0.741,
                         b: 0.973,
                         a: 0.60 * a,
                     },
-                    None,
-                )
-                .ok();
-            let text_brush = rt
-                .CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
+                    D2D1_COLOR_F {
                         r: 0.973,
                         g: 0.980,
                         b: 0.988,
                         a,
                     },
-                    None,
-                )
-                .ok();
+                ),
+            };
+            let pill_bg = rt.CreateSolidColorBrush(&pill_bg_c, None).ok();
+            let pill_border = rt.CreateSolidColorBrush(&pill_border_c, None).ok();
+            let text_brush = rt.CreateSolidColorBrush(&text_c, None).ok();
 
             let cx = mark.point.x.clamp(0.0, 1.0) * (sw - 1) as f32 - ox;
             let cy = mark.point.y.clamp(0.0, 1.0) * (sh - 1) as f32 - oy;
@@ -1110,39 +1163,51 @@ unsafe fn paint_marks_d2d(
 
         // Top-center sleek floating status/result toast pill
         if let (Some(t), Some(tf)) = (toast, &text_format) {
-            let pill_bg = rt
-                .CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
+            let (toast_bg_c, toast_border_c, toast_text_c) = match theme {
+                ResolvedTheme::Light => (
+                    D2D1_COLOR_F {
+                        r: 0.985,
+                        g: 0.988,
+                        b: 0.996,
+                        a: 0.95,
+                    },
+                    D2D1_COLOR_F {
+                        r: 0.008,
+                        g: 0.518,
+                        b: 0.780,
+                        a: 0.42,
+                    },
+                    D2D1_COLOR_F {
+                        r: 0.094,
+                        g: 0.094,
+                        b: 0.106,
+                        a: 1.0,
+                    },
+                ),
+                ResolvedTheme::Dark => (
+                    D2D1_COLOR_F {
                         r: 0.094,
                         g: 0.106,
                         b: 0.133,
                         a: 0.90,
                     },
-                    None,
-                )
-                .ok();
-            let pill_border = rt
-                .CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
+                    D2D1_COLOR_F {
                         r: 0.220,
                         g: 0.741,
                         b: 0.973,
                         a: 0.55,
                     },
-                    None,
-                )
-                .ok();
-            let text_brush = rt
-                .CreateSolidColorBrush(
-                    &D2D1_COLOR_F {
+                    D2D1_COLOR_F {
                         r: 0.973,
                         g: 0.980,
                         b: 0.988,
                         a: 1.0,
                     },
-                    None,
-                )
-                .ok();
+                ),
+            };
+            let pill_bg = rt.CreateSolidColorBrush(&toast_bg_c, None).ok();
+            let pill_border = rt.CreateSolidColorBrush(&toast_border_c, None).ok();
+            let text_brush = rt.CreateSolidColorBrush(&toast_text_c, None).ok();
             if let (Some(bg), Some(border), Some(tb)) = (&pill_bg, &pill_border, &text_brush) {
                 let display_text: String = if t.text.chars().count() > 64 {
                     let mut s: String = t.text.chars().take(63).collect();
@@ -1242,6 +1307,8 @@ struct ActiveConfirmPrompt {
 struct ConfirmCardState {
     active: Option<ActiveConfirmPrompt>,
     hover: ConfirmHover,
+    theme: ResolvedTheme,
+    lang: Lang,
     visible: bool,
     screen_x: i32,
     screen_y: i32,
@@ -1270,6 +1337,8 @@ impl ConfirmPromptHandle {
                 Arc::new(Mutex::new(ConfirmCardState {
                     active: None,
                     hover: ConfirmHover::None,
+                    theme: ResolvedTheme::Dark,
+                    lang: Lang::ZhCn,
                     visible: false,
                     screen_x: 0,
                     screen_y: 0,
@@ -1311,6 +1380,21 @@ impl ConfirmPromptHandle {
                 hwnd_raw: hwnd.0 as isize,
                 state,
             })
+        }
+    }
+
+    /// Synchronize light/dark theme and language for the confirmation card.
+    pub fn set_theme_and_lang(&self, theme: ResolvedTheme, lang: Lang) {
+        let mut need_refresh = false;
+        if let Ok(mut guard) = self.state.lock()
+            && (guard.theme != theme || guard.lang != lang)
+        {
+            guard.theme = theme;
+            guard.lang = lang;
+            need_refresh = guard.active.is_some();
+        }
+        if need_refresh {
+            self.notify_refresh();
         }
     }
 
@@ -1480,6 +1564,8 @@ unsafe extern "system" fn confirm_wnd_proc(
                             a.reason.clone(),
                             a.is_critical,
                             g.hover,
+                            g.theme,
+                            g.lang,
                         )
                     });
                     (
@@ -1499,8 +1585,16 @@ unsafe extern "system" fn confirm_wnd_proc(
                         if was_visible {
                             let _ = ShowWindow(hwnd, SW_HIDE);
                         }
-                    } else if let Some((anchor, risk_label, title, reason, is_critical, hover)) =
-                        data
+                    } else if let Some((
+                        anchor,
+                        risk_label,
+                        title,
+                        reason,
+                        is_critical,
+                        hover,
+                        theme,
+                        lang,
+                    )) = data
                     {
                         let (x, y) = compute_confirm_card_pos(anchor, sx, sy, sw, sh);
                         render_confirm_card(
@@ -1512,6 +1606,8 @@ unsafe extern "system" fn confirm_wnd_proc(
                             &reason,
                             is_critical,
                             hover,
+                            theme,
+                            lang,
                         );
                         if !was_visible {
                             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -1599,6 +1695,8 @@ unsafe fn render_confirm_card(
     reason: &str,
     is_critical: bool,
     hover: ConfirmHover,
+    theme: ResolvedTheme,
+    lang: Lang,
 ) {
     let screen_dc = unsafe { GetDC(None) };
     if screen_dc.is_invalid() {
@@ -1650,6 +1748,8 @@ unsafe fn render_confirm_card(
             reason,
             is_critical,
             hover,
+            theme,
+            lang,
         );
     }
 
@@ -1692,6 +1792,8 @@ unsafe fn paint_confirm_card_d2d(
     reason: &str,
     is_critical: bool,
     hover: ConfirmHover,
+    theme: ResolvedTheme,
+    lang: Lang,
 ) {
     let Some(factory) = ensure_d2d_factory() else {
         return;
@@ -1795,17 +1897,91 @@ unsafe fn paint_confirm_card_d2d(
             }
         };
 
-        let card_bg = rt
-            .CreateSolidColorBrush(
-                &D2D1_COLOR_F {
+        let (card_bg_c, text_primary_c, text_muted_c, cancel_bg_c, cancel_text_c) = match theme {
+            ResolvedTheme::Light => (
+                D2D1_COLOR_F {
+                    r: 0.985,
+                    g: 0.988,
+                    b: 0.996,
+                    a: 0.97,
+                },
+                D2D1_COLOR_F {
+                    r: 0.094,
+                    g: 0.094,
+                    b: 0.106,
+                    a: 1.0,
+                },
+                D2D1_COLOR_F {
+                    r: 0.36,
+                    g: 0.40,
+                    b: 0.47,
+                    a: 0.96,
+                },
+                if hover == ConfirmHover::Cancel {
+                    D2D1_COLOR_F {
+                        r: 0.97,
+                        g: 0.87,
+                        b: 0.89,
+                        a: 0.98,
+                    }
+                } else {
+                    D2D1_COLOR_F {
+                        r: 0.91,
+                        g: 0.92,
+                        b: 0.95,
+                        a: 0.96,
+                    }
+                },
+                D2D1_COLOR_F {
+                    r: 0.15,
+                    g: 0.17,
+                    b: 0.21,
+                    a: 1.0,
+                },
+            ),
+            ResolvedTheme::Dark => (
+                D2D1_COLOR_F {
                     r: 0.090,
                     g: 0.102,
                     b: 0.130,
                     a: 0.95,
                 },
-                None,
-            )
-            .ok();
+                D2D1_COLOR_F {
+                    r: 0.973,
+                    g: 0.980,
+                    b: 0.988,
+                    a: 1.0,
+                },
+                D2D1_COLOR_F {
+                    r: 0.72,
+                    g: 0.77,
+                    b: 0.84,
+                    a: 0.95,
+                },
+                if hover == ConfirmHover::Cancel {
+                    D2D1_COLOR_F {
+                        r: 0.34,
+                        g: 0.18,
+                        b: 0.22,
+                        a: 0.96,
+                    }
+                } else {
+                    D2D1_COLOR_F {
+                        r: 0.20,
+                        g: 0.22,
+                        b: 0.27,
+                        a: 0.92,
+                    }
+                },
+                D2D1_COLOR_F {
+                    r: 0.973,
+                    g: 0.980,
+                    b: 0.988,
+                    a: 1.0,
+                },
+            ),
+        };
+        let card_bg = rt.CreateSolidColorBrush(&card_bg_c, None).ok();
         let card_border = rt.CreateSolidColorBrush(&accent, None).ok();
         let badge_bg = rt
             .CreateSolidColorBrush(
@@ -1813,33 +1989,28 @@ unsafe fn paint_confirm_card_d2d(
                     r: accent.r,
                     g: accent.g,
                     b: accent.b,
-                    a: 0.22,
+                    a: match theme {
+                        ResolvedTheme::Light => 0.14,
+                        ResolvedTheme::Dark => 0.22,
+                    },
                 },
                 None,
             )
             .ok();
-        let text_primary = rt
+        let text_primary = rt.CreateSolidColorBrush(&text_primary_c, None).ok();
+        let text_muted = rt.CreateSolidColorBrush(&text_muted_c, None).ok();
+        let approve_text = rt
             .CreateSolidColorBrush(
                 &D2D1_COLOR_F {
-                    r: 0.973,
-                    g: 0.980,
-                    b: 0.988,
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
                     a: 1.0,
                 },
                 None,
             )
             .ok();
-        let text_muted = rt
-            .CreateSolidColorBrush(
-                &D2D1_COLOR_F {
-                    r: 0.72,
-                    g: 0.77,
-                    b: 0.84,
-                    a: 0.95,
-                },
-                None,
-            )
-            .ok();
+        let cancel_text = rt.CreateSolidColorBrush(&cancel_text_c, None).ok();
         let approve_bg = rt
             .CreateSolidColorBrush(
                 &if hover == ConfirmHover::Approve {
@@ -1860,26 +2031,7 @@ unsafe fn paint_confirm_card_d2d(
                 None,
             )
             .ok();
-        let cancel_bg = rt
-            .CreateSolidColorBrush(
-                &if hover == ConfirmHover::Cancel {
-                    D2D1_COLOR_F {
-                        r: 0.34,
-                        g: 0.18,
-                        b: 0.22,
-                        a: 0.96,
-                    }
-                } else {
-                    D2D1_COLOR_F {
-                        r: 0.20,
-                        g: 0.22,
-                        b: 0.27,
-                        a: 0.92,
-                    }
-                },
-                None,
-            )
-            .ok();
+        let cancel_bg = rt.CreateSolidColorBrush(&cancel_bg_c, None).ok();
 
         let card_rect = D2D1_ROUNDED_RECT {
             rect: D2D_RECT_F {
@@ -1902,7 +2054,7 @@ unsafe fn paint_confirm_card_d2d(
         let badge_rect = D2D_RECT_F {
             left: 14.0,
             top: 12.0,
-            right: 68.0,
+            right: 78.0,
             bottom: 31.0,
         };
         let badge_rr = D2D1_ROUNDED_RECT {
@@ -1928,7 +2080,7 @@ unsafe fn paint_confirm_card_d2d(
         // Header title
         if let (Some(tb), Some(tf)) = (&text_primary, &title_fmt) {
             let rect = D2D_RECT_F {
-                left: 76.0,
+                left: 86.0,
                 top: 10.0,
                 right: rw as f32 - 14.0,
                 bottom: 33.0,
@@ -1944,6 +2096,8 @@ unsafe fn paint_confirm_card_d2d(
             );
         }
 
+        let copy = native_strings(lang);
+
         // Reason & voice hint
         if let (Some(tb), Some(tf)) = (&text_muted, &body_fmt) {
             let clipped_reason: String = if reason.chars().count() > 52 {
@@ -1953,7 +2107,7 @@ unsafe fn paint_confirm_card_d2d(
             } else {
                 reason.to_string()
             };
-            let body = format!("{clipped_reason}\n口头说「确认/取消」或点按钮 · 双击 Esc 急停");
+            let body = format!("{clipped_reason}\n{}", copy.confirm_hint);
             let rect = D2D_RECT_F {
                 left: 14.0,
                 top: 36.0,
@@ -1973,14 +2127,14 @@ unsafe fn paint_confirm_card_d2d(
 
         // Approve & Cancel pill buttons
         let (approve_rect, cancel_rect) = confirm_button_rects();
-        if let (Some(bg), Some(tb), Some(tf)) = (&approve_bg, &text_primary, &btn_fmt) {
+        if let (Some(bg), Some(tb), Some(tf)) = (&approve_bg, &approve_text, &btn_fmt) {
             let rr = D2D1_ROUNDED_RECT {
                 rect: approve_rect,
                 radiusX: 8.0,
                 radiusY: 8.0,
             };
             rt.FillRoundedRectangle(&rr, bg);
-            let wide: Vec<u16> = "确认执行".encode_utf16().collect();
+            let wide: Vec<u16> = copy.confirm_approve.encode_utf16().collect();
             rt.DrawText(
                 &wide,
                 tf,
@@ -1990,14 +2144,14 @@ unsafe fn paint_confirm_card_d2d(
                 Default::default(),
             );
         }
-        if let (Some(bg), Some(tb), Some(tf)) = (&cancel_bg, &text_primary, &btn_fmt) {
+        if let (Some(bg), Some(tb), Some(tf)) = (&cancel_bg, &cancel_text, &btn_fmt) {
             let rr = D2D1_ROUNDED_RECT {
                 rect: cancel_rect,
                 radiusX: 8.0,
                 radiusY: 8.0,
             };
             rt.FillRoundedRectangle(&rr, bg);
-            let wide: Vec<u16> = "取消".encode_utf16().collect();
+            let wide: Vec<u16> = copy.confirm_cancel.encode_utf16().collect();
             rt.DrawText(
                 &wide,
                 tf,
