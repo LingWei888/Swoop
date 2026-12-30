@@ -1,11 +1,14 @@
 <div align="center">
 
+<img src="apps/swoop-desktop/assets/icons/swoop-butterfly.svg" width="80" height="80" alt="Swoop Logo" />
+
 # Swoop
 
 ### Der quelloffene, Local-First Desktop Computer-Use KI-Assistent
 
 **Sprechen oder tippen Sie einfach, was Sie möchten — Swoop erkennt Ihren Bildschirm in Echtzeit, steuert Ihren Desktop ohne Ihnen die Maus wegzunehmen, führt Sie mit Live-Annotationen und verbindet visuelle Steuerung mit MCP-Tools unter einer harten lokalen Sicherheitsrichtlinie.**
 
+[![Website](https://img.shields.io/badge/Website-swoop.autos-0EA5E9.svg)](https://swoop.autos)
 [![CI](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml/badge.svg)](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#schnellstart)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust%202024%20%7C%20Direct2D%20%7C%20WebView2-orange.svg)](#architektur)
@@ -13,9 +16,33 @@
 
 [English](README.md) | [简体中文](README_ZH.md) | [繁體中文](README_ZH-TW.md) | [日本語](README_JA.md) | [한국어](README_KO.md) | [Türkçe](README_TR.md) | [Русский](README_RU.md) | Deutsch
 
-**[Warum Swoop?](#warum-swoop) · [Funktionen](#funktionen) · [Architektur](#architektur) · [Schnellstart](#schnellstart) · [Sicherheit & Datenschutz](#sicherheit--datenschutz) · [FAQ](#faq)**
+**[Download (swoop.autos)](https://swoop.autos/#download) · [Screenshots](#screenshots) · [Warum Swoop?](#warum-swoop) · [Funktionen](#funktionen) · [Architektur](#architektur) · [Schnellstart](#schnellstart) · [Sicherheit & Datenschutz](#sicherheit--datenschutz) · [FAQ](#faq)**
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark-en.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light-en.png" />
+  <img src="docs/screenshots/overview-dark-en.png" alt="Swoop Control Center" width="92%" />
+</picture>
 
 </div>
+
+## Screenshots
+
+| **Modellkanäle & Auto-Probe** | **Sprache & Live-WebRTC** |
+| :---: | :---: |
+| ![Model Channels](docs/screenshots/providers-dark-en.png) | ![Voice & Live Collaboration](docs/screenshots/voice-dark-en.png) |
+| **Hybrid MCP & Skills** | **Lokale Sicherheitsrichtlinien** |
+| ![Skills & MCP](docs/screenshots/skills-dark-en.png) | ![Security Policy](docs/screenshots/policy-dark-en.png) |
+
+<details>
+<summary><strong>Mehr: Sitzungen, 30-Tage-Nutzung & Audit-Protokoll</strong></summary>
+<br />
+<p align="center">
+  <img src="docs/screenshots/sessions-dark-en.png" alt="Swoop Sessions & Usage" width="90%" />
+</p>
+</details>
 
 ## Warum Swoop?
 

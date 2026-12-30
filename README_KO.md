@@ -1,11 +1,14 @@
 <div align="center">
 
+<img src="apps/swoop-desktop/assets/icons/swoop-butterfly.svg" width="80" height="80" alt="Swoop Logo" />
+
 # Swoop
 
 ### 오픈소스 · 로컬 우선 차세대 데스크톱 제어 AI 어시스턴트
 
 **말하거나 입력하기만 하세요 — Swoop이 화면을 실시간으로 이해하고, 마우스를 빼앗지 않고 데스크톱을 조작하며, 화면 주석으로 안내하고, 엄격한 로컬 보안 정책 아래 시각 제어와 MCP 도구를 결합합니다.**
 
+[![Website](https://img.shields.io/badge/Website-swoop.autos-0EA5E9.svg)](https://swoop.autos)
 [![CI](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml/badge.svg)](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#빠른-시작)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust%202024%20%7C%20Direct2D%20%7C%20WebView2-orange.svg)](#아키텍처)
@@ -13,9 +16,33 @@
 
 [English](README.md) | [简体中文](README_ZH.md) | [繁體中文](README_ZH-TW.md) | [日本語](README_JA.md) | 한국어 | [Türkçe](README_TR.md) | [Русский](README_RU.md) | [Deutsch](README_DE.md)
 
-**[왜 Swoop인가요?](#왜-swoop인가요) · [주요 기능](#주요-기능) · [아키텍처](#아키텍처) · [빠른 시작](#빠른-시작) · [보안 및 개인정보](#보안-및-개인정보) · [FAQ](#faq)**
+**[다운로드 (swoop.autos)](https://swoop.autos/#download) · [스크린샷](#스크린샷) · [왜 Swoop인가요?](#왜-swoop인가요) · [주요 기능](#주요-기능) · [아키텍처](#아키텍처) · [빠른 시작](#빠른-시작) · [보안 및 개인정보](#보안-및-개인정보) · [FAQ](#faq)**
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark-en.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light-en.png" />
+  <img src="docs/screenshots/overview-dark-en.png" alt="Swoop Control Center" width="92%" />
+</picture>
 
 </div>
+
+## 스크린샷
+
+| **모델 채널 & 자동 프로브** | **음성 인식 & Live-WebRTC 협업** |
+| :---: | :---: |
+| ![Model Channels](docs/screenshots/providers-dark-en.png) | ![Voice & Live Collaboration](docs/screenshots/voice-dark-en.png) |
+| **하이브리드 MCP & Skills** | **로컬 보안 정책 가드레일** |
+| ![Skills & MCP](docs/screenshots/skills-dark-en.png) | ![Security Policy](docs/screenshots/policy-dark-en.png) |
+
+<details>
+<summary><strong>더 보기: 세션 기록, 30일 사용량 및 감사 로그</strong></summary>
+<br />
+<p align="center">
+  <img src="docs/screenshots/sessions-dark-en.png" alt="Swoop Sessions & Usage" width="90%" />
+</p>
+</details>
 
 ## 왜 Swoop인가요?
 

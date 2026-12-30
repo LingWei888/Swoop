@@ -1,11 +1,14 @@
 <div align="center">
 
+<img src="apps/swoop-desktop/assets/icons/swoop-butterfly.svg" width="80" height="80" alt="Swoop Logo" />
+
 # Swoop
 
 ### オープンソース・ローカルファーストの次世代デスクトップ操作 AI アシスタント
 
 **声やテキストで指示するだけ — Swoop が画面をリアルタイムに認識し、マウスを奪わずにデスクトップを操作。画面上のライブ注釈でガイドし、ローカルの厳格な安全ポリシーのもとで視覚操作と MCP ツールを融合します。**
 
+[![Website](https://img.shields.io/badge/公式サイト-swoop.autos-0EA5E9.svg)](https://swoop.autos/ja/)
 [![CI](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml/badge.svg)](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#クイックスタート)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust%202024%20%7C%20Direct2D%20%7C%20WebView2-orange.svg)](#アーキテクチャ)
@@ -13,9 +16,37 @@
 
 [English](README.md) | [简体中文](README_ZH.md) | [繁體中文](README_ZH-TW.md) | 日本語 | [한국어](README_KO.md) | [Türkçe](README_TR.md) | [Русский](README_RU.md) | [Deutsch](README_DE.md)
 
-**[なぜ Swoop？](#なぜ-swoop) · [機能一覧](#機能一覧) · [アーキテクチャ](#アーキテクチャ) · [クイックスタート](#クイックスタート) · [安全性とプライバシー](#安全性とプライバシー) · [FAQ](#faq)**
+**[ダウンロード (swoop.autos)](https://swoop.autos/ja/#download) · [画面プレビュー](#画面プレビュー) · [なぜ Swoop？](#なぜ-swoop) · [機能一覧](#機能一覧) · [アーキテクチャ](#アーキテクチャ) · [クイックスタート](#クイックスタート) · [安全性とプライバシー](#安全性とプライバシー) · [FAQ](#faq)**
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark-en.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light-en.png" />
+  <img src="docs/screenshots/overview-dark-en.png" alt="Swoop Control Center" width="92%" />
+</picture>
+
+<sub>Swoop デスクトップ コントロールセンター（Native Rust + WebView2）— GitHub のダーク／ライトテーマに自動対応</sub>
 
 </div>
+
+## 画面プレビュー
+
+| **モデルチャネル＆自動検出** | **音声認識＆Live-WebRTC リアルタイム協調** |
+| :---: | :---: |
+| ![Model Channels](docs/screenshots/providers-dark-en.png) | ![Voice & Live Collaboration](docs/screenshots/voice-dark-en.png) |
+| ChatGPT OAuth・OpenAI・Claude・DeepSeek・Gemini・ローカル Ollama をワンクリック切替（DPAPI 暗号化保護） | 設定不要の OS 標準音声認識、Whisper 文字起こし、OpenAI Realtime WebRTC に対応 |
+| **ハイブリッド MCP ＆ Skills** | **ローカル強制安全ポリシー** |
+| ![Skills & MCP](docs/screenshots/skills-dark-en.png) | ![Security Policy](docs/screenshots/policy-dark-en.png) |
+| Stdio / HTTP MCP サーバーと宣言的 TOML Skills を統合し定型作業をミリ秒で実行 | パスワード管理アプリの遮断、決済・削除確認、危険コマンドブロック、予算上限をコード層で強制 |
+
+<details>
+<summary><strong>さらに見る：セッション履歴・30 日間トークン利用量・監査ログ</strong></summary>
+<br />
+<p align="center">
+  <img src="docs/screenshots/sessions-dark-en.png" alt="Swoop Sessions & Usage" width="90%" />
+</p>
+</details>
 
 ## なぜ Swoop？
 

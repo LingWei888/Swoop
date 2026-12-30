@@ -1,11 +1,14 @@
 <div align="center">
 
+<img src="apps/swoop-desktop/assets/icons/swoop-butterfly.svg" width="80" height="80" alt="Swoop Logo" />
+
 # Swoop
 
 ### Açık Kaynaklı, Yerel Öncelikli Masaüstü Kontrol Yapay Zeka Asistanı
 
 **Konuşun veya yazın — Swoop ekranınızı gerçek zamanlı görür, farenizi elinizden almadan masaüstünüzü yönetir, canlı ekran içi işaretlerle yol gösterir ve katı yerel güvenlik politikaları altında görsel kontrolü MCP araçlarıyla birleştirir.**
 
+[![Website](https://img.shields.io/badge/Website-swoop.autos-0EA5E9.svg)](https://swoop.autos)
 [![CI](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml/badge.svg)](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#hızlı-başlangıç)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust%202024%20%7C%20Direct2D%20%7C%20WebView2-orange.svg)](#mimari)
@@ -13,9 +16,33 @@
 
 [English](README.md) | [简体中文](README_ZH.md) | [繁體中文](README_ZH-TW.md) | [日本語](README_JA.md) | [한국어](README_KO.md) | Türkçe | [Русский](README_RU.md) | [Deutsch](README_DE.md)
 
-**[Neden Swoop?](#neden-swoop) · [Özellikler](#özellikler) · [Mimari](#mimari) · [Hızlı Başlangıç](#hızlı-başlangıç) · [Güvenlik ve Gizlilik](#güvenlik-ve-gizlilik) · [SSS](#sss)**
+**[İndir (swoop.autos)](https://swoop.autos/#download) · [Ekran Görüntüleri](#ekran-görüntüleri) · [Neden Swoop?](#neden-swoop) · [Özellikler](#özellikler) · [Mimari](#mimari) · [Hızlı Başlangıç](#hızlı-başlangıç) · [Güvenlik ve Gizlilik](#güvenlik-ve-gizlilik) · [SSS](#sss)**
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark-en.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light-en.png" />
+  <img src="docs/screenshots/overview-dark-en.png" alt="Swoop Control Center" width="92%" />
+</picture>
 
 </div>
+
+## Ekran Görüntüleri
+
+| **Model Kanalları & Auto-Probe** | **Ses & Live-WebRTC İş Birliği** |
+| :---: | :---: |
+| ![Model Channels](docs/screenshots/providers-dark-en.png) | ![Voice & Live Collaboration](docs/screenshots/voice-dark-en.png) |
+| **Hibrit MCP & Skills** | **Yerel Güvenlik Politikaları** |
+| ![Skills & MCP](docs/screenshots/skills-dark-en.png) | ![Security Policy](docs/screenshots/policy-dark-en.png) |
+
+<details>
+<summary><strong>Daha Fazlası: Oturumlar, 30 Günlük Kullanım ve Denetim Kaydı</strong></summary>
+<br />
+<p align="center">
+  <img src="docs/screenshots/sessions-dark-en.png" alt="Swoop Sessions & Usage" width="90%" />
+</p>
+</details>
 
 ## Neden Swoop?
 

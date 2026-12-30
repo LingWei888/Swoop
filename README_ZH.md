@@ -1,11 +1,14 @@
 <div align="center">
 
+<img src="apps/swoop-desktop/assets/icons/swoop-butterfly.svg" width="80" height="80" alt="Swoop Logo" />
+
 # Swoop
 
 ### 开源、本地优先的下一代桌面操控 AI 助手（Computer-Use Agent）
 
 **开口说或打字下达意图——Swoop 实时看懂你的屏幕，不抢鼠标地精准操作桌面，用屏幕标注实时指引教学，并在本地硬安全策略守护下将视觉操控与 MCP 工具深度融合。**
 
+[![Website](https://img.shields.io/badge/官方网站-swoop.autos-0EA5E9.svg)](https://swoop.autos/zh/)
 [![CI](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml/badge.svg)](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#快速开始)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust%202024%20%7C%20Direct2D%20%7C%20WebView2-orange.svg)](#架构设计)
@@ -13,9 +16,37 @@
 
 [English](README.md) | 简体中文 | [繁體中文](README_ZH-TW.md) | [日本語](README_JA.md) | [한국어](README_KO.md) | [Türkçe](README_TR.md) | [Русский](README_RU.md) | [Deutsch](README_DE.md)
 
-**[为什么选择 Swoop？](#为什么选择-swoop) · [功能特性](#功能特性) · [架构设计](#架构设计) · [快速开始](#快速开始) · [安全与隐私](#安全与隐私) · [常见问题](#常见问题)**
+**[官网下载 (swoop.autos)](https://swoop.autos/zh/#download) · [界面预览](#界面预览) · [为什么选择 Swoop？](#为什么选择-swoop) · [功能特性](#功能特性) · [架构设计](#架构设计) · [快速开始](#快速开始) · [安全与隐私](#安全与隐私) · [常见问题](#常见问题)**
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark-zh.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light-zh.png" />
+  <img src="docs/screenshots/overview-dark-zh.png" alt="Swoop 控制中心工作台" width="92%" />
+</picture>
+
+<sub>Swoop 桌面端控制中心（Native Rust + WebView2）——自动适配 GitHub 深色 / 浅色外观</sub>
 
 </div>
+
+## 界面预览
+
+| **多模型通道与自动探测** | **语音识别与 Live-WebRTC 实时协作** |
+| :---: | :---: |
+| ![多模型通道](docs/screenshots/providers-dark-zh.png) | ![语音与实时协作](docs/screenshots/voice-dark-zh.png) |
+| 一键切换 ChatGPT OAuth、OpenAI、Claude、DeepSeek、Gemini 与本地 Ollama，密钥经 Windows DPAPI 加密封存 | 内置系统免配置语音识别，同时支持 Whisper 转写与 OpenAI Realtime WebRTC 实时看屏协作 |
+| **混合 MCP 服务器与 Skills** | **本地硬安全策略与隐私护栏** |
+| ![Skills 与 MCP](docs/screenshots/skills-dark-zh.png) | ![安全护栏](docs/screenshots/policy-dark-zh.png) |
+| 无缝挂载 Stdio / HTTP MCP 工具并编写声明式 TOML Skills，确定性任务百毫秒直达 | 代码层强制拦截密码管理器、敏感窗口强确认、高危命令拦截与单会话费用预算上限 |
+
+<details>
+<summary><strong>展开更多截图：会话记录、30 天用量与脱敏审计日志</strong></summary>
+<br />
+<p align="center">
+  <img src="docs/screenshots/sessions-dark-zh.png" alt="Swoop 会话与用量统计" width="90%" />
+</p>
+</details>
 
 ## 为什么选择 Swoop？
 
@@ -142,6 +173,7 @@ cargo run -p swoop-desktop
 | `swoop skills` | 查看内置与自定义声明式 Skills（`~/.swoop/skills/*.toml`） |
 | `swoop audit [数量]` | 查看近期已脱敏的 JSONL 审计日志 |
 | `swoop history [数量]` | 浏览 SQLite 中记录的历史会话与预估费用 |
+| `swoop update [--json]` | 连接 `https://swoop.autos/latest.json` 检测最新版本与 SHA-256 校验值 |
 
 ## 安全与隐私
 

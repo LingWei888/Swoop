@@ -1,11 +1,14 @@
 <div align="center">
 
+<img src="apps/swoop-desktop/assets/icons/swoop-butterfly.svg" width="80" height="80" alt="Swoop Logo" />
+
 # Swoop
 
 ### 開源、本地優先的下一代桌面操控 AI 助手（Computer-Use Agent）
 
 **開口說或打字下達意圖——Swoop 即時看懂你的螢幕，不搶滑鼠地精準操作桌面，用螢幕標註即時指引教學，並在本地硬安全策略守護下將視覺操控與 MCP 工具深度融合。**
 
+[![Website](https://img.shields.io/badge/官方網站-swoop.autos-0EA5E9.svg)](https://swoop.autos/zh-tw/)
 [![CI](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml/badge.svg)](https://github.com/LingWei888/Swoop/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](#快速開始)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust%202024%20%7C%20Direct2D%20%7C%20WebView2-orange.svg)](#架構設計)
@@ -13,9 +16,37 @@
 
 [English](README.md) | [简体中文](README_ZH.md) | 繁體中文 | [日本語](README_JA.md) | [한국어](README_KO.md) | [Türkçe](README_TR.md) | [Русский](README_RU.md) | [Deutsch](README_DE.md)
 
-**[為什麼選擇 Swoop？](#為什麼選擇-swoop) · [功能特性](#功能特性) · [架構設計](#架構設計) · [快速開始](#快速開始) · [安全與隱私](#安全與隱私) · [常見問題](#常見問題)**
+**[官網下載 (swoop.autos)](https://swoop.autos/zh-tw/#download) · [介面預覽](#介面預覽) · [為什麼選擇 Swoop？](#為什麼選擇-swoop) · [功能特性](#功能特性) · [架構設計](#架構設計) · [快速開始](#快速開始) · [安全與隱私](#安全與隱私) · [常見問題](#常見問題)**
+
+<br />
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/overview-dark-zh.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/overview-light-zh.png" />
+  <img src="docs/screenshots/overview-dark-zh.png" alt="Swoop 控制中心工作台" width="92%" />
+</picture>
+
+<sub>Swoop 桌面端控制中心（Native Rust + WebView2）——自動適配 GitHub 深色 / 淺色外觀</sub>
 
 </div>
+
+## 介面預覽
+
+| **多模型通道與自動探測** | **語音辨識與 Live-WebRTC 即時協作** |
+| :---: | :---: |
+| ![多模型通道](docs/screenshots/providers-dark-zh.png) | ![語音與即時協作](docs/screenshots/voice-dark-zh.png) |
+| 一鍵切換 ChatGPT OAuth、OpenAI、Claude、DeepSeek、Gemini 與本地 Ollama，金鑰以 Windows DPAPI 加密保存 | 內建免設定系統語音辨識，同時支援 Whisper 轉寫與 OpenAI Realtime WebRTC 即時看屏協作 |
+| **混合 MCP 伺服器與 Skills** | **本地硬安全策略與隱私護欄** |
+| ![Skills 與 MCP](docs/screenshots/skills-dark-zh.png) | ![安全護欄](docs/screenshots/policy-dark-zh.png) |
+| 無縫掛載 Stdio / HTTP MCP 工具與聲明式 TOML Skills，確定性任務毫秒直達 | 程式碼層強制攔截密碼管理器、敏感視窗確認、高危指令攔截與工作階段預算上限 |
+
+<details>
+<summary><strong>展開更多截圖：工作階段記錄、30 天用量與脫敏稽核日誌</strong></summary>
+<br />
+<p align="center">
+  <img src="docs/screenshots/sessions-dark-zh.png" alt="Swoop 工作階段與用量統計" width="90%" />
+</p>
+</details>
 
 ## 為什麼選擇 Swoop？
 
