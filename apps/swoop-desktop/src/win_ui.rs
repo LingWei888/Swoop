@@ -31,11 +31,12 @@ use swoop_models::{
 use swoop_platform::{PlatformBackend, default_platform, register_platform_tools};
 use swoop_policy::{PolicyConfig, PolicyEngine, RiskLevel};
 use swoop_storage::{
-    SessionRecord, SqliteStore, StoredPolicyConfig, SwoopConfig, VoiceConfig, default_data_dir,
-    default_secret_vault, resolve_secret,
+    McpServerEntry, SecretVault, SessionRecord, SqliteStore, StoredPolicyConfig, SwoopConfig,
+    VoiceConfig, default_data_dir, default_secret_vault, resolve_secret,
 };
 use swoop_tools::{
-    AgentAction, ToolRegistry, load_skills, match_skill, register_core_builtin_tools,
+    AgentAction, McpConnectionSpec, ToolProvider, ToolRegistry, connect_mcp_server, load_skills,
+    match_skill, register_core_builtin_tools,
 };
 use swoop_vision::{AnnotationTracker, NormalizedPoint, PrivacyMaskConfig, TrackUpdate};
 use swoop_voice::{
@@ -787,7 +788,7 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         let vault = default_secret_vault(&data_dir);
 
         let live = LiveCollaboration::from_voice(&config.voice, vault.as_ref());
-        let model = get_or_build_cached_model(&config, vault);
+        let model = get_or_build_cached_model(&config, vault.clone());
 
         let skills = load_skills(data_dir.join("skills")).unwrap_or_default();
         let matched_skill = match_skill(&skills, &instruction);
@@ -820,6 +821,7 @@ pub fn submit_instruction_from_ui(raw_text: &str) {
         // while keeping pure-GUI turns completely lean.
         register_core_builtin_tools(&mut tool_registry);
         register_platform_tools(&mut tool_registry, platform.clone());
+        mount_configured_mcp_servers(&mut tool_registry, &config.mcp_servers, vault.as_ref()).await;
 
         let platform_for_obs = platform.clone();
         let platform_for_teach = platform.clone();
@@ -1262,8 +1264,100 @@ struct RealtimeVoiceRequest {
 }
 
 type CachedKeepAliveAsr = (String, Arc<KeepAliveRealtimeWorker>);
+type CachedMcpMap = HashMap<String, (String, Arc<dyn ToolProvider>)>;
 
 static KEEPALIVE_ASR: OnceLock<Mutex<Option<CachedKeepAliveAsr>>> = OnceLock::new();
+static MCP_CLIENT_CACHE: OnceLock<tokio::sync::Mutex<CachedMcpMap>> = OnceLock::new();
+
+/// Convert a persisted [`McpServerEntry`] into a runtime [`McpConnectionSpec`], resolving
+/// bearer tokens and `${SECRET_NAME}` env placeholders from the OS encrypted secret vault.
+pub fn mcp_entry_to_spec(entry: &McpServerEntry, vault: &dyn SecretVault) -> McpConnectionSpec {
+    let bearer_token = if entry.token_key_name.trim().is_empty() {
+        None
+    } else {
+        resolve_secret(vault, entry.token_key_name.trim())
+    };
+    let env: Vec<(String, String)> = entry
+        .env
+        .iter()
+        .map(|(k, v)| {
+            let resolved =
+                if let Some(inner) = v.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
+                    resolve_secret(vault, inner.trim()).unwrap_or_else(|| v.clone())
+                } else {
+                    v.clone()
+                };
+            (k.clone(), resolved)
+        })
+        .collect();
+    McpConnectionSpec {
+        name: entry.name.clone(),
+        transport: entry.transport.clone(),
+        command: entry.command.clone(),
+        args: entry.args.clone(),
+        env,
+        url: entry.url.clone(),
+        bearer_token,
+        timeout_secs: entry.timeout_secs,
+    }
+}
+
+/// Clear cached live MCP client handles after MCP configuration changes in Control Center.
+pub fn invalidate_mcp_cache(runtime: &tokio::runtime::Handle) {
+    if let Some(cache) = MCP_CLIENT_CACHE.get() {
+        runtime.spawn(async move {
+            cache.lock().await.clear();
+        });
+    }
+}
+
+async fn mount_configured_mcp_servers(
+    registry: &mut ToolRegistry,
+    entries: &[McpServerEntry],
+    vault: &dyn SecretVault,
+) {
+    let cache = MCP_CLIENT_CACHE.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
+    for entry in entries.iter().filter(|m| m.enabled) {
+        let spec = mcp_entry_to_spec(entry, vault);
+        let fingerprint = format!(
+            "{}|{}|{:?}|{}|{}|{}",
+            spec.transport,
+            spec.command,
+            spec.args,
+            spec.url,
+            spec.timeout_secs,
+            spec.bearer_token.as_ref().map_or(0, String::len)
+        );
+        let cached = {
+            let guard = cache.lock().await;
+            guard
+                .get(&entry.name)
+                .filter(|(fp, _)| fp == &fingerprint)
+                .map(|(_, p)| p.clone())
+        };
+        if let Some(provider) = cached {
+            registry.register(entry.name.clone(), provider);
+            continue;
+        }
+        match connect_mcp_server(&spec).await {
+            Ok(provider) => {
+                info!(server = %entry.name, transport = %entry.transport, "mounted external MCP server");
+                cache
+                    .lock()
+                    .await
+                    .insert(entry.name.clone(), (fingerprint, provider.clone()));
+                registry.register(entry.name.clone(), provider);
+            }
+            Err(err) => {
+                warn!(
+                    server = %entry.name,
+                    error = %err,
+                    "external MCP server failed to connect; continuing without it"
+                );
+            }
+        }
+    }
+}
 static OPEN_MIC_GATE: OnceLock<Arc<tokio::sync::Mutex<OpenMicGate>>> = OnceLock::new();
 static SHARED_STEERING: OnceLock<Arc<SteeringController>> = OnceLock::new();
 static SHARED_TASK_RUNNING: OnceLock<Arc<AtomicBool>> = OnceLock::new();

@@ -1460,7 +1460,7 @@
         <button class="nav-item" data-page="skills" type="button">
           <span class="nav-item-main">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-            <span class="nav-label" data-i18n="navSkills">Skills</span>
+            <span class="nav-label" data-i18n="navSkills">Skills &amp; MCP</span>
           </span>
         </button>
         <button class="nav-item" data-page="policy" type="button">
@@ -1658,8 +1658,102 @@
         <div class="pagination" id="voicePagination"></div>
       </section>
 
-      <!-- 4. Skills -->
+      <!-- 4. Skills & MCP -->
       <section class="page" id="page-skills">
+        <div class="card" id="mcpServersCard" style="margin-bottom:16px;">
+          <div class="card-title" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span>MCP 服务器（Model Context Protocol）</span>
+              <span class="pill" id="mcpCountBadge">0 已启用</span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-sm" id="btnToggleMcpImport" type="button">导入 JSON</button>
+              <button class="btn btn-primary btn-sm" id="btnToggleMcpForm" type="button">+ 添加 MCP</button>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:12px;">
+            外部 MCP 工具将与内置本地工具协同执行（支持 Stdio 子进程与 HTTP/JSON-RPC 2.0，Token 通过 Windows DPAPI 加密保管）。
+          </div>
+
+          <div id="mcpImportBox" style="display:none;margin-bottom:14px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,rgba(128,128,128,0.04));">
+            <div class="field" style="margin-bottom:8px;">
+              <label for="mcpImportTextarea">粘贴标准 <code class="mono">{"mcpServers": {...}}</code> JSON 配置</label>
+              <textarea id="mcpImportTextarea" rows="5" placeholder='{"mcpServers":{"filesystem":{"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","D:/Work"]}}}' style="font-family:monospace;font-size:12px;"></textarea>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+              <button class="btn btn-sm" id="btnCancelMcpImport" type="button">取消</button>
+              <button class="btn btn-primary btn-sm" id="btnDoMcpImport" type="button">解析并导入</button>
+            </div>
+          </div>
+
+          <div id="mcpEditorForm" style="display:none;margin-bottom:14px;padding:12px;border:1px solid var(--border);border-radius:10px;background:var(--surface-2,rgba(128,128,128,0.04));">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+              <strong style="font-size:13px;" id="mcpFormHeading">新增 MCP 服务器</strong>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button class="btn btn-sm" type="button" data-mcp-preset="filesystem">Filesystem 预设</button>
+                <button class="btn btn-sm" type="button" data-mcp-preset="github">GitHub 预设</button>
+                <button class="btn btn-sm" type="button" data-mcp-preset="playwright">Playwright 预设</button>
+                <button class="btn btn-sm" type="button" data-mcp-preset="http">HTTP 预设</button>
+              </div>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 140px 100px;gap:10px;margin-bottom:10px;">
+              <div class="field" style="margin:0;">
+                <label for="mcpName">名称（工具前缀）</label>
+                <input id="mcpName" type="text" placeholder="例如 github / notes" />
+              </div>
+              <div class="field" style="margin:0;">
+                <label for="mcpTransport">传输方式</label>
+                <select id="mcpTransport">
+                  <option value="stdio">Stdio（本地进程）</option>
+                  <option value="http">HTTP（远程/本地）</option>
+                </select>
+              </div>
+              <div class="field" style="margin:0;">
+                <label for="mcpTimeout">超时（秒）</label>
+                <input id="mcpTimeout" type="number" min="3" max="120" value="20" />
+              </div>
+            </div>
+            <div id="mcpStdioFields">
+              <div style="display:grid;grid-template-columns:180px 1fr;gap:10px;margin-bottom:10px;">
+                <div class="field" style="margin:0;">
+                  <label for="mcpCommand">启动命令</label>
+                  <input id="mcpCommand" type="text" placeholder="npx / uvx / node" />
+                </div>
+                <div class="field" style="margin:0;">
+                  <label for="mcpArgs">参数（空格分隔或每行一项）</label>
+                  <input id="mcpArgs" type="text" placeholder="-y @modelcontextprotocol/server-filesystem D:/Work" />
+                </div>
+              </div>
+              <div class="field" style="margin-bottom:10px;">
+                <label for="mcpEnv">环境变量（可选，每行 <code class="mono">KEY=VALUE</code>，支持 <code class="mono">${VAULT_KEY}</code>）</label>
+                <textarea id="mcpEnv" rows="2" placeholder="GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_TOKEN}" style="font-family:monospace;font-size:12px;"></textarea>
+              </div>
+            </div>
+            <div id="mcpHttpFields" style="display:none;">
+              <div class="field" style="margin-bottom:10px;">
+                <label for="mcpUrl">HTTP(S) 端点 URL</label>
+                <input id="mcpUrl" type="text" placeholder="http://127.0.0.1:8787/mcp" />
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;">
+                <div class="field" style="margin:0;">
+                  <label for="mcpTokenKey">凭据库 Key 名（可选）</label>
+                  <input id="mcpTokenKey" type="text" placeholder="SWOOP_MCP_TOKEN_NOTES" />
+                </div>
+                <div class="field" style="margin:0;">
+                  <label for="mcpBearerToken">Bearer Token（留空保持不变，加密存入 DPAPI）</label>
+                  <input id="mcpBearerToken" type="password" placeholder="可选，绝不写入 config.toml" />
+                </div>
+              </div>
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:8px;">
+              <button class="btn btn-sm" id="btnCancelMcpForm" type="button">取消</button>
+              <button class="btn btn-primary btn-sm" id="btnSaveMcp" type="button">保存 MCP</button>
+            </div>
+          </div>
+
+          <div id="mcpServersList"></div>
+        </div>
+
         <div id="skillsContainer"></div>
       </section>
 
@@ -3037,6 +3131,7 @@ function renderAll() {
 
   renderProvidersPage();
   renderVoice();
+  renderMcpServers();
   renderSkills();
   renderPolicy();
   renderSessions();
@@ -3386,6 +3481,194 @@ document.getElementById('btnTestMic').addEventListener('click', () => {
   testingMic = true;
   renderVoice();
   post({ type: 'test_microphone' });
+});
+
+const mcpProbeCache = {};
+const mcpProbingSet = new Set();
+
+function syncMcpTransportFields() {
+  const mode = document.getElementById('mcpTransport').value;
+  document.getElementById('mcpStdioFields').style.display = mode === 'http' ? 'none' : '';
+  document.getElementById('mcpHttpFields').style.display = mode === 'http' ? '' : 'none';
+}
+
+function parseMcpArgsInput(raw) {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return [];
+  if (trimmed.includes('\n')) {
+    return trimmed.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  }
+  const tokens = trimmed.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) || [];
+  return tokens.map(tok => tok.replace(/^["']|["']$/g, ''));
+}
+
+function parseMcpEnvInput(raw) {
+  const out = {};
+  (raw || '').split(/\r?\n/).forEach(line => {
+    const idx = line.indexOf('=');
+    if (idx > 0) {
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (k) out[k] = v;
+    }
+  });
+  return out;
+}
+
+function openMcpEditor(existing) {
+  const form = document.getElementById('mcpEditorForm');
+  document.getElementById('mcpImportBox').style.display = 'none';
+  form.style.display = '';
+  document.getElementById('mcpFormHeading').textContent = existing ? `编辑 MCP 服务器：${existing.name}` : '新增 MCP 服务器';
+  document.getElementById('mcpName').value = existing ? existing.name : '';
+  document.getElementById('mcpTransport').value = existing && existing.transport === 'http' ? 'http' : 'stdio';
+  document.getElementById('mcpTimeout').value = existing ? (existing.timeout_secs || 20) : 20;
+  document.getElementById('mcpCommand').value = existing ? (existing.command || '') : '';
+  document.getElementById('mcpArgs').value = existing ? (existing.args || []).join(' ') : '';
+  document.getElementById('mcpEnv').value = existing && existing.env
+    ? Object.entries(existing.env).map(([k, v]) => `${k}=${v}`).join('\n')
+    : '';
+  document.getElementById('mcpUrl').value = existing ? (existing.url || '') : '';
+  document.getElementById('mcpTokenKey').value = existing ? (existing.token_key_name || '') : '';
+  document.getElementById('mcpBearerToken').value = '';
+  syncMcpTransportFields();
+}
+
+function renderMcpServers() {
+  const listEl = document.getElementById('mcpServersList');
+  const badgeEl = document.getElementById('mcpCountBadge');
+  if (!listEl || !state) return;
+  const servers = state.mcp_servers || [];
+  const enabledCount = servers.filter(m => m.enabled).length;
+  if (badgeEl) badgeEl.textContent = `${enabledCount} / ${servers.length} 已启用`;
+
+  if (servers.length === 0) {
+    listEl.innerHTML = `<div style="padding:18px;text-align:center;color:var(--muted);border:1px dashed var(--border);border-radius:10px;font-size:12.5px;">
+      尚未配置外部 MCP 服务器。点击右上角「+ 添加 MCP」或「导入 JSON」即可接入 Filesystem、GitHub、Playwright 或自定义 HTTP MCP。
+    </div>`;
+    return;
+  }
+
+  listEl.innerHTML = `<div style="display:flex;flex-direction:column;gap:10px;">${servers.map(m => {
+    const isProbing = mcpProbingSet.has(m.name);
+    const probe = mcpProbeCache[m.name];
+    const target = m.transport === 'http'
+      ? m.url
+      : [m.command, ...(m.args || [])].filter(Boolean).join(' ');
+    const probeHtml = probe
+      ? `<div style="margin-top:8px;padding:7px 10px;border-radius:8px;font-size:11.5px;background:${probe.ok ? 'rgba(16,185,129,0.08)' : 'rgba(239,68,68,0.08)'};color:${probe.ok ? 'var(--ok,#10b981)' : 'var(--err,#ef4444)'};">
+          <div>${esc(probe.summary)}</div>
+          ${probe.ok && probe.tool_names && probe.tool_names.length > 0 ? `<div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px;">${probe.tool_names.slice(0, 12).map(tn => `<code class="mono">${esc(tn)}</code>`).join('')}${probe.tool_names.length > 12 ? `<span style="color:var(--muted);">+${probe.tool_names.length - 12}</span>` : ''}</div>` : ''}
+        </div>`
+      : '';
+    return `<div style="padding:12px;border:1px solid var(--border);border-radius:10px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <strong>${esc(m.name)}</strong>
+          <span class="pill">${esc(m.transport.toUpperCase())}</span>
+          <span class="pill"><span class="dot ${m.enabled ? 'ok' : ''}"></span>${m.enabled ? '已启用' : '已停用'}</span>
+          ${m.transport === 'http' && m.token_key_name ? `<span class="pill">${m.token_ready ? 'Token 就绪' : '缺少 Token'}</span>` : ''}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm" type="button" data-mcp-probe="${esc(m.name)}" ${isProbing ? 'disabled' : ''}>${isProbing ? '探测中…' : '测试连通'}</button>
+          <button class="btn btn-sm" type="button" data-mcp-toggle="${esc(m.name)}" data-mcp-next="${m.enabled ? '0' : '1'}">${m.enabled ? '停用' : '启用'}</button>
+          <button class="btn btn-sm" type="button" data-mcp-edit="${esc(m.name)}">编辑</button>
+          <button class="btn btn-sm" type="button" data-mcp-delete="${esc(m.name)}" style="color:var(--err,#ef4444);">删除</button>
+        </div>
+      </div>
+      <div style="margin-top:6px;font-size:12px;color:var(--muted);word-break:break-all;"><code class="mono">${esc(target)}</code></div>
+      ${probeHtml}
+    </div>`;
+  }).join('')}</div>`;
+}
+
+document.getElementById('mcpTransport').addEventListener('change', syncMcpTransportFields);
+document.getElementById('btnToggleMcpForm').addEventListener('click', () => {
+  const form = document.getElementById('mcpEditorForm');
+  if (form.style.display === 'none') openMcpEditor(null);
+  else form.style.display = 'none';
+});
+document.getElementById('btnCancelMcpForm').addEventListener('click', () => {
+  document.getElementById('mcpEditorForm').style.display = 'none';
+});
+document.getElementById('btnToggleMcpImport').addEventListener('click', () => {
+  const box = document.getElementById('mcpImportBox');
+  document.getElementById('mcpEditorForm').style.display = 'none';
+  box.style.display = box.style.display === 'none' ? '' : 'none';
+});
+document.getElementById('btnCancelMcpImport').addEventListener('click', () => {
+  document.getElementById('mcpImportBox').style.display = 'none';
+});
+document.getElementById('btnDoMcpImport').addEventListener('click', () => {
+  const raw = document.getElementById('mcpImportTextarea').value.trim();
+  if (!raw) { showToast('error', '请先粘贴标准 mcpServers JSON'); return; }
+  post({ type: 'import_mcp_json', raw_json: raw });
+  document.getElementById('mcpImportBox').style.display = 'none';
+  document.getElementById('mcpImportTextarea').value = '';
+});
+document.getElementById('btnSaveMcp').addEventListener('click', () => {
+  const name = document.getElementById('mcpName').value.trim();
+  const transport = document.getElementById('mcpTransport').value;
+  const timeout_secs = Math.max(3, Math.min(120, parseInt(document.getElementById('mcpTimeout').value, 10) || 20));
+  const command = document.getElementById('mcpCommand').value.trim();
+  const args = parseMcpArgsInput(document.getElementById('mcpArgs').value);
+  const env = parseMcpEnvInput(document.getElementById('mcpEnv').value);
+  const url = document.getElementById('mcpUrl').value.trim();
+  const token_key_name = document.getElementById('mcpTokenKey').value.trim();
+  const bearer_token = document.getElementById('mcpBearerToken').value.trim() || null;
+  post({
+    type: 'save_mcp_server',
+    name,
+    transport,
+    enabled: true,
+    command,
+    args,
+    env,
+    url,
+    token_key_name,
+    bearer_token,
+    timeout_secs
+  });
+  document.getElementById('mcpEditorForm').style.display = 'none';
+});
+document.getElementById('mcpEditorForm').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-mcp-preset]');
+  if (!btn) return;
+  const preset = btn.dataset.mcpPreset;
+  if (preset === 'filesystem') {
+    openMcpEditor({ name: 'fs_mcp', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'], env: {}, timeout_secs: 20 });
+  } else if (preset === 'github') {
+    openMcpEditor({ name: 'github', transport: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_PERSONAL_ACCESS_TOKEN: '${GITHUB_TOKEN}' }, timeout_secs: 25 });
+  } else if (preset === 'playwright') {
+    openMcpEditor({ name: 'playwright', transport: 'stdio', command: 'npx', args: ['-y', '@playwright/mcp@latest'], env: {}, timeout_secs: 30 });
+  } else if (preset === 'http') {
+    openMcpEditor({ name: 'remote_mcp', transport: 'http', url: 'http://127.0.0.1:8787/mcp', token_key_name: 'SWOOP_MCP_TOKEN_REMOTE', timeout_secs: 20 });
+  }
+});
+document.getElementById('mcpServersList').addEventListener('click', (e) => {
+  const probeBtn = e.target.closest('[data-mcp-probe]');
+  if (probeBtn) {
+    const name = probeBtn.dataset.mcpProbe;
+    mcpProbingSet.add(name);
+    renderMcpServers();
+    post({ type: 'probe_mcp_server', name });
+    return;
+  }
+  const toggleBtn = e.target.closest('[data-mcp-toggle]');
+  if (toggleBtn) {
+    post({ type: 'toggle_mcp_server', name: toggleBtn.dataset.mcpToggle, enabled: toggleBtn.dataset.mcpNext === '1' });
+    return;
+  }
+  const editBtn = e.target.closest('[data-mcp-edit]');
+  if (editBtn && state && state.mcp_servers) {
+    const found = state.mcp_servers.find(m => m.name === editBtn.dataset.mcpEdit);
+    if (found) openMcpEditor(found);
+    return;
+  }
+  const delBtn = e.target.closest('[data-mcp-delete]');
+  if (delBtn) {
+    post({ type: 'delete_mcp_server', name: delBtn.dataset.mcpDelete });
+  }
 });
 
 function renderSkills() {
@@ -4145,6 +4428,11 @@ if (window.chrome && window.chrome.webview) {
       renderVoice();
       showToast(msg.ok ? 'success' : 'error', msg.summary);
       if (msg.ok) post({ type: 'refresh' });
+    } else if (msg.type === 'mcp_probe_result') {
+      mcpProbingSet.delete(msg.name);
+      mcpProbeCache[msg.name] = msg;
+      renderMcpServers();
+      showToast(msg.ok ? 'success' : 'error', msg.summary);
     } else if (msg.type === 'session_detail_result') {
       sessionDetailLoading.delete(msg.session_id);
       sessionDetailCache[msg.session_id] = msg.events || [];

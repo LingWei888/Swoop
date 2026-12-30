@@ -21,11 +21,11 @@ use swoop_models::{
     login_chatgpt_oauth_with_url, probe_protocol,
 };
 use swoop_storage::{
-    ProviderEntry, SqliteStore, StoredPolicyConfig, SwoopConfig, VoiceProviderEntry,
-    default_data_dir, default_secret_vault, resolve_secret,
+    McpServerEntry, ProviderEntry, SqliteStore, StoredPolicyConfig, SwoopConfig,
+    VoiceProviderEntry, default_data_dir, default_secret_vault, resolve_secret,
 };
 use swoop_telemetry::{read_recent_audit_events, read_session_audit_events};
-use swoop_tools::load_skills;
+use swoop_tools::{load_skills, probe_mcp_server};
 use swoop_voice::{
     SystemSpeechStatus, VoiceProtocol, list_microphones, measure_default_mic_rms,
     probe_voice_provider, system_speech_status,
@@ -137,6 +137,31 @@ enum UiMessage {
         name: String,
     },
     TestMicrophone,
+    SaveMcpServer {
+        name: String,
+        transport: String,
+        enabled: bool,
+        command: String,
+        args: Vec<String>,
+        env: std::collections::BTreeMap<String, String>,
+        url: String,
+        token_key_name: String,
+        bearer_token: Option<String>,
+        timeout_secs: Option<u64>,
+    },
+    ToggleMcpServer {
+        name: String,
+        enabled: bool,
+    },
+    DeleteMcpServer {
+        name: String,
+    },
+    ImportMcpJson {
+        raw_json: String,
+    },
+    ProbeMcpServer {
+        name: String,
+    },
     SavePolicy {
         denied_processes: Vec<String>,
         confirm_title_keywords: Vec<String>,
@@ -191,6 +216,7 @@ struct StateSyncPayload {
     total_cost_usd: f64,
     providers: Vec<ProviderView>,
     voice: VoiceStateView,
+    mcp_servers: Vec<McpServerView>,
     skills: Vec<SkillView>,
     policy: StoredPolicyConfig,
     sessions: Vec<SessionView>,
@@ -238,6 +264,33 @@ struct VoiceProviderView {
     is_active: bool,
     is_local: bool,
     key_ready: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct McpServerView {
+    name: String,
+    transport: String,
+    enabled: bool,
+    command: String,
+    args: Vec<String>,
+    env: std::collections::BTreeMap<String, String>,
+    url: String,
+    token_key_name: String,
+    token_ready: bool,
+    timeout_secs: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct McpProbeResultPayload {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    name: String,
+    ok: bool,
+    latency_ms: u64,
+    protocol_version: String,
+    server_title: String,
+    tool_names: Vec<String>,
+    summary: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -638,6 +691,12 @@ unsafe fn mount_webview2(hwnd: HWND, initial_theme: ResolvedTheme) {
     }
 }
 
+fn invalidate_mcp() {
+    if let Some(rt) = RUNTIME_HANDLE.with(|r| r.borrow().clone()) {
+        win_ui::invalidate_mcp_cache(&rt);
+    }
+}
+
 fn push_state_sync() {
     let data_dir = default_data_dir();
     let log_dir = data_dir.join("logs");
@@ -748,6 +807,26 @@ fn push_state_sync() {
             microphones,
             providers: voice_providers,
         },
+        mcp_servers: config
+            .mcp_servers
+            .iter()
+            .map(|m| {
+                let token_ready = m.token_key_name.trim().is_empty()
+                    || resolve_secret(vault.as_ref(), m.token_key_name.trim()).is_some();
+                McpServerView {
+                    name: m.name.clone(),
+                    transport: m.transport.clone(),
+                    enabled: m.enabled,
+                    command: m.command.clone(),
+                    args: m.args.clone(),
+                    env: m.env.clone(),
+                    url: m.url.clone(),
+                    token_key_name: m.token_key_name.clone(),
+                    token_ready,
+                    timeout_secs: m.timeout_secs,
+                }
+            })
+            .collect(),
         skills: skills
             .into_iter()
             .map(|s| SkillView {
@@ -1792,6 +1871,229 @@ fn handle_ui_message(hwnd: HWND, raw_json: &str) {
                 );
             }
         }
+        UiMessage::SaveMcpServer {
+            name,
+            transport,
+            enabled,
+            command,
+            args,
+            env,
+            url,
+            token_key_name,
+            bearer_token,
+            timeout_secs,
+        } => {
+            let mut config = current_cfg;
+            let clean_name = name.trim().to_string();
+            let clean_transport = match transport.trim().to_ascii_lowercase().as_str() {
+                "http" | "https" => "http".to_string(),
+                _ => "stdio".to_string(),
+            };
+            let clean_cmd = command.trim().to_string();
+            let clean_url = url.trim().to_string();
+            if clean_name.is_empty()
+                || (clean_transport == "stdio" && clean_cmd.is_empty())
+                || (clean_transport == "http" && clean_url.is_empty())
+            {
+                send_toast(
+                    "error",
+                    localized_msg(
+                        lang,
+                        "请填写完整的 MCP 名称及命令/地址",
+                        "Please fill in the MCP server name and command or URL.",
+                        "請填寫完整的 MCP 名稱及指令/位址",
+                        "MCP サーバー名とコマンドまたは URL を入力してください",
+                    ),
+                );
+                return;
+            }
+            let clean_key_name = if !token_key_name.trim().is_empty() {
+                token_key_name.trim().to_string()
+            } else if bearer_token.as_ref().is_some_and(|t| !t.trim().is_empty()) {
+                format!(
+                    "SWOOP_MCP_TOKEN_{}",
+                    clean_name
+                        .chars()
+                        .map(|c| if c.is_ascii_alphanumeric() {
+                            c.to_ascii_uppercase()
+                        } else {
+                            '_'
+                        })
+                        .collect::<String>()
+                )
+            } else {
+                String::new()
+            };
+            if let Some(secret) = bearer_token
+                && !secret.trim().is_empty()
+                && !clean_key_name.is_empty()
+                && let Err(err) = vault.set_secret(&clean_key_name, secret.trim())
+            {
+                send_toast("error", format!("保存 MCP Token 失败：{err}"));
+                return;
+            }
+            let entry = McpServerEntry {
+                name: clean_name.clone(),
+                transport: clean_transport,
+                enabled,
+                command: clean_cmd,
+                args,
+                env,
+                url: clean_url,
+                token_key_name: clean_key_name,
+                timeout_secs: timeout_secs.unwrap_or(20).clamp(3, 120),
+            };
+            if let Some(existing) = config
+                .mcp_servers
+                .iter_mut()
+                .find(|m| m.name.eq_ignore_ascii_case(&clean_name))
+            {
+                *existing = entry;
+            } else {
+                config.mcp_servers.push(entry);
+            }
+            if let Err(err) = config.save(&cfg_path) {
+                send_toast("error", format!("保存 MCP 配置失败：{err}"));
+                return;
+            }
+            invalidate_mcp();
+            push_state_sync();
+            send_toast(
+                "success",
+                localized_msg(
+                    lang,
+                    &format!("已保存 MCP 服务器「{clean_name}」"),
+                    &format!("Saved MCP server '{clean_name}'."),
+                    &format!("已儲存 MCP 伺服器「{clean_name}」"),
+                    &format!("MCP サーバー「{clean_name}」を保存しました"),
+                ),
+            );
+        }
+        UiMessage::ToggleMcpServer { name, enabled } => {
+            let mut config = current_cfg;
+            if let Some(existing) = config
+                .mcp_servers
+                .iter_mut()
+                .find(|m| m.name.eq_ignore_ascii_case(&name))
+            {
+                existing.enabled = enabled;
+                if let Err(err) = config.save(&cfg_path) {
+                    send_toast("error", format!("更新 MCP 状态失败：{err}"));
+                    return;
+                }
+                invalidate_mcp();
+                push_state_sync();
+            }
+        }
+        UiMessage::DeleteMcpServer { name } => {
+            let mut config = current_cfg;
+            let before = config.mcp_servers.len();
+            config
+                .mcp_servers
+                .retain(|m| !m.name.eq_ignore_ascii_case(&name));
+            if config.mcp_servers.len() != before {
+                let _ = config.save(&cfg_path);
+                invalidate_mcp();
+                push_state_sync();
+                send_toast(
+                    "success",
+                    localized_msg(
+                        lang,
+                        &format!("已删除 MCP 服务器「{name}」"),
+                        &format!("Deleted MCP server '{name}'."),
+                        &format!("已刪除 MCP 伺服器「{name}」"),
+                        &format!("MCP サーバー「{name}」を削除しました"),
+                    ),
+                );
+            }
+        }
+        UiMessage::ImportMcpJson { raw_json } => {
+            let mut config = current_cfg;
+            match McpServerEntry::parse_mcp_servers_json(&raw_json) {
+                Ok(entries) => {
+                    let count = entries.len();
+                    for entry in entries {
+                        config
+                            .mcp_servers
+                            .retain(|m| !m.name.eq_ignore_ascii_case(&entry.name));
+                        config.mcp_servers.push(entry);
+                    }
+                    if let Err(err) = config.save(&cfg_path) {
+                        send_toast("error", format!("保存导入的 MCP 配置失败：{err}"));
+                        return;
+                    }
+                    invalidate_mcp();
+                    push_state_sync();
+                    send_toast(
+                        "success",
+                        localized_msg(
+                            lang,
+                            &format!("成功导入 {count} 个 MCP 服务器"),
+                            &format!("Imported {count} MCP server(s)."),
+                            &format!("成功匯入 {count} 個 MCP 伺服器"),
+                            &format!("{count} 件の MCP サーバーをインポートしました"),
+                        ),
+                    );
+                }
+                Err(err) => {
+                    send_toast("error", format!("MCP JSON 解析失败：{err}"));
+                }
+            }
+        }
+        UiMessage::ProbeMcpServer { name } => {
+            let config = current_cfg;
+            let hwnd_raw = hwnd.0 as isize;
+            let Some(entry) = config
+                .mcp_servers
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(&name))
+                .cloned()
+            else {
+                send_toast("error", format!("未找到 MCP 服务器「{name}」"));
+                return;
+            };
+            let spec = win_ui::mcp_entry_to_spec(&entry, vault.as_ref());
+            let name_clone = entry.name.clone();
+            let Some(runtime) = RUNTIME_HANDLE.with(|r| r.borrow().clone()) else {
+                return;
+            };
+            runtime.spawn(async move {
+                let payload = match probe_mcp_server(&spec).await {
+                    Ok(summary) => {
+                        let tool_cnt = summary.tool_names.len();
+                        McpProbeResultPayload {
+                            kind: "mcp_probe_result",
+                            name: name_clone.clone(),
+                            ok: true,
+                            latency_ms: summary.latency_ms,
+                            protocol_version: summary.protocol_version.clone(),
+                            server_title: summary.server_title.clone(),
+                            tool_names: summary.tool_names,
+                            summary: format!(
+                                "MCP「{}」连通成功（{} ms · 协议 {} · 发现 {} 个工具）",
+                                summary.server_title,
+                                summary.latency_ms,
+                                summary.protocol_version,
+                                tool_cnt
+                            ),
+                        }
+                    }
+                    Err(err) => McpProbeResultPayload {
+                        kind: "mcp_probe_result",
+                        name: name_clone.clone(),
+                        ok: false,
+                        latency_ms: 0,
+                        protocol_version: String::new(),
+                        server_title: name_clone.clone(),
+                        tool_names: Vec::new(),
+                        summary: format!("MCP「{name_clone}」连通失败：{err:#}"),
+                    },
+                };
+                if let Ok(json) = serde_json::to_string(&payload) {
+                    enqueue_async_json(hwnd_raw, json);
+                }
+            });
+        }
         UiMessage::OpenDir { target } => {
             let path = match target.as_str() {
                 "logs" => data_dir.join("logs"),
@@ -2026,5 +2328,29 @@ mod tests {
         let logout_json = r#"{"type":"logout_chatgpt_oauth","name":"chatgpt"}"#;
         let msg2: UiMessage = serde_json::from_str(logout_json).expect("logout_chatgpt_oauth");
         assert!(matches!(msg2, UiMessage::LogoutChatGptOAuth { .. }));
+    }
+
+    #[test]
+    fn ui_message_parses_mcp_server_commands() {
+        let save_json = r#"{"type":"save_mcp_server","name":"fs","transport":"stdio","enabled":true,"command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","D:/Work"],"env":{},"url":"","token_key_name":"","bearer_token":null,"timeout_secs":20}"#;
+        assert!(matches!(
+            serde_json::from_str::<UiMessage>(save_json).expect("save_mcp_server"),
+            UiMessage::SaveMcpServer { .. }
+        ));
+        let toggle_json = r#"{"type":"toggle_mcp_server","name":"fs","enabled":false}"#;
+        assert!(matches!(
+            serde_json::from_str::<UiMessage>(toggle_json).expect("toggle_mcp_server"),
+            UiMessage::ToggleMcpServer { .. }
+        ));
+        let import_json = r#"{"type":"import_mcp_json","raw_json":"{\"mcpServers\":{}}"}"#;
+        assert!(matches!(
+            serde_json::from_str::<UiMessage>(import_json).expect("import_mcp_json"),
+            UiMessage::ImportMcpJson { .. }
+        ));
+        let probe_json = r#"{"type":"probe_mcp_server","name":"fs"}"#;
+        assert!(matches!(
+            serde_json::from_str::<UiMessage>(probe_json).expect("probe_mcp_server"),
+            UiMessage::ProbeMcpServer { .. }
+        ));
     }
 }
