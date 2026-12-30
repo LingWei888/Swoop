@@ -1801,6 +1801,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "base64",
+ "futures-util",
  "image",
  "reqwest",
  "serde",
@@ -1809,6 +1810,7 @@ dependencies = [
  "swoop-tools",
  "swoop-vision",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "uuid",
 ]

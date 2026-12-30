@@ -20,7 +20,8 @@ use tracing::debug;
 /// Default MCP protocol version advertised by Swoop during `initialize`.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18"];
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+    &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 const DEFAULT_MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;

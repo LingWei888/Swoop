@@ -24,7 +24,7 @@ use swoop_vision::{
     ImageBudget, NormalizedPoint, PatchSnapshot, PrecisionCrop, PrivacyMaskConfig, ScreenFrame,
     VerificationOutcome, apply_privacy_masks, draw_miss_cross, frame_difference,
 };
-use swoop_voice::{SteeringController, parse_confirmation};
+use swoop_voice::{ActionReversibility, SteeringController, parse_confirmation};
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -138,6 +138,50 @@ pub type ConfirmationHandler = Arc<
 
 const TEACH_WAIT_TIMEOUT: Duration = Duration::from_secs(180);
 const CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Classify whether an [`AgentAction`] is safe to execute speculatively while the user is still
+/// speaking (`open_utterance`). Only non-destructive / read-only / navigation steps are reversible.
+fn action_reversibility(action: &AgentAction) -> ActionReversibility {
+    match action {
+        AgentAction::OpenApp { .. }
+        | AgentAction::Move { .. }
+        | AgentAction::Scroll { .. }
+        | AgentAction::LookCloser
+        | AgentAction::Wait { .. }
+        | AgentAction::Annotate { .. }
+        | AgentAction::TakeNote { .. } => ActionReversibility::Reversible,
+        AgentAction::InvokeTool {
+            server, tool_name, ..
+        } => {
+            let s = server.to_ascii_lowercase();
+            let t = tool_name.to_ascii_lowercase();
+            let is_readonly_local = (s == "desktop"
+                && matches!(
+                    t.as_str(),
+                    "list_windows" | "watch_recent" | "list_displays" | "switch_display"
+                ))
+                || (s == "uia" && t.starts_with("list_"))
+                || (s == "filesystem"
+                    && (t.starts_with("list_")
+                        || t.starts_with("search_")
+                        || t.starts_with("read_")))
+                || (s == "table" && (t.starts_with("inspect_") || t.starts_with("query_")));
+            if is_readonly_local {
+                ActionReversibility::Reversible
+            } else {
+                ActionReversibility::Irreversible
+            }
+        }
+        AgentAction::Click { .. }
+        | AgentAction::ZoomClick { .. }
+        | AgentAction::Drag { .. }
+        | AgentAction::TypeText { .. }
+        | AgentAction::PressHotkey { .. }
+        | AgentAction::Remember { .. }
+        | AgentAction::Blocked { .. }
+        | AgentAction::Finish { .. } => ActionReversibility::Irreversible,
+    }
+}
 
 /// Normalized signature for detecting both identical single-step repeats and multi-step cycles.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,6 +388,7 @@ pub struct SwoopEngine {
     user_preferences: Vec<String>,
     preference_observer: Option<PreferenceObserver>,
     live_screen: Option<tokio::sync::watch::Receiver<Option<LiveScreenObservation>>>,
+    always_expose_local_tools: bool,
 }
 
 #[derive(Clone)]
@@ -376,6 +421,7 @@ impl SwoopEngine {
             user_preferences: Vec::new(),
             preference_observer: None,
             live_screen: None,
+            always_expose_local_tools: false,
         }
     }
 
@@ -399,6 +445,13 @@ impl SwoopEngine {
         observations: tokio::sync::watch::Receiver<Option<LiveScreenObservation>>,
     ) -> Self {
         self.live_screen = Some(observations);
+        self
+    }
+
+    /// When `true`, expose all registered local & MCP tools on every turn instead of filtering
+    /// built-in local servers dynamically via [`tool_router::route_tools`].
+    pub fn with_always_expose_local_tools(mut self, enabled: bool) -> Self {
+        self.always_expose_local_tools = enabled;
         self
     }
 
@@ -890,6 +943,11 @@ impl SwoopEngine {
             }
         }
         let _capture_guard = if !options.dry_run {
+            if self.platform.active_display_id().is_none()
+                && let Ok(cursor_disp) = self.platform.display_at_cursor()
+            {
+                let _ = self.platform.set_active_display(Some(&cursor_disp.id));
+            }
             self.platform.set_active_capture(true);
             ActiveCaptureGuard(self.platform.as_ref(), true)
         } else {
@@ -1312,20 +1370,24 @@ impl SwoopEngine {
                 .then_some(observation.text)
             });
 
-            let routed = tool_router::route_tools(
-                &all_tool_descriptors,
-                &tool_router::ToolRoutingContext {
-                    instruction: &live_instruction,
-                    foreground_process: fg.process_name.as_deref(),
-                    foreground_title: fg.title.as_deref(),
-                    unchanged_streak,
-                    had_missed_click,
-                    consecutive_missed_clicks,
-                    step_index,
-                },
-            );
-            let turn_available_tools: Vec<String> = routed
+            let turn_descriptors = if self.always_expose_local_tools {
+                all_tool_descriptors.clone()
+            } else {
+                tool_router::route_tools(
+                    &all_tool_descriptors,
+                    &tool_router::ToolRoutingContext {
+                        instruction: &live_instruction,
+                        foreground_process: fg.process_name.as_deref(),
+                        foreground_title: fg.title.as_deref(),
+                        unchanged_streak,
+                        had_missed_click,
+                        consecutive_missed_clicks,
+                        step_index,
+                    },
+                )
                 .descriptors
+            };
+            let turn_available_tools: Vec<String> = turn_descriptors
                 .iter()
                 .map(|t| format!("{}:{} — {}", t.server, t.name, t.description))
                 .collect();
@@ -1341,7 +1403,7 @@ impl SwoopEngine {
                 high_res: use_high_res,
                 history: history.clone(),
                 available_tools: turn_available_tools,
-                tool_descriptors: routed.descriptors,
+                tool_descriptors: turn_descriptors,
                 zoom_crop,
                 miss_cross_hint,
                 working_notes: working_notes.clone(),
@@ -1654,17 +1716,157 @@ impl SwoopEngine {
                     ));
                 }
 
-                // Normalize any legacy programmatic `ZoomClick` directly into a standard `Click`
-                // without issuing a second conflicting synchronous LLM round-trip.
+                // Speculative open-utterance safety gate: while the user is still speaking,
+                // allow only reversible actions (open app / move / scroll / annotate / read-only).
+                // Hold irreversible actions until speech finalizes or abort immediately on retraction.
+                if !options.dry_run
+                    && !options.teach_mode
+                    && !self
+                        .steering
+                        .is_action_allowed(action_reversibility(&action))
+                {
+                    let wait_deadline = Instant::now() + Duration::from_secs(12);
+                    let steer_notify = self.steering.notifier();
+                    let cancel_notify = self.platform.cancel_notify();
+                    while !self
+                        .steering
+                        .is_action_allowed(action_reversibility(&action))
+                    {
+                        if self.is_stopped() {
+                            return Ok(self.finish_stopped(
+                                session_id,
+                                step_index,
+                                total_cost_usd,
+                                audit_events,
+                            ));
+                        }
+                        if self.steering.revision() != plan_revision {
+                            info!(%session_id, "open utterance retracted or revised before irreversible step; re-planning");
+                            if turn_executed.is_empty() {
+                                continue 'outer;
+                            }
+                            aborted_reason = Some(
+                                "cancelled irreversible step because the spoken instruction changed"
+                                    .to_string(),
+                            );
+                            break;
+                        }
+                        let remaining = wait_deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            aborted_reason = Some(
+                                "held irreversible step while waiting for spoken utterance to finalize"
+                                    .to_string(),
+                            );
+                            break;
+                        }
+                        let notified_steer = steer_notify.notified();
+                        tokio::pin!(notified_steer);
+                        if let Some(ref cn) = cancel_notify {
+                            let notified_cancel = cn.notified();
+                            tokio::pin!(notified_cancel);
+                            tokio::select! {
+                                biased;
+                                _ = &mut notified_cancel => {}
+                                _ = &mut notified_steer => {}
+                                _ = tokio::time::sleep(remaining.min(Duration::from_millis(60))) => {}
+                            }
+                        } else {
+                            tokio::select! {
+                                biased;
+                                _ = &mut notified_steer => {}
+                                _ = tokio::time::sleep(remaining.min(Duration::from_millis(60))) => {}
+                            }
+                        }
+                    }
+                    if aborted_reason.is_some() {
+                        break;
+                    }
+                }
+
+                // Pre-click 2x precision zoom refinement for small/dense UI targets (`ZoomClick`).
                 if let AgentAction::ZoomClick {
                     point,
                     button,
                     double,
-                    ..
+                    target,
                 } = action
                 {
+                    let mut refined_point = point;
+                    if !options.dry_run
+                        && !options.teach_mode
+                        && !raw_frame.bytes.is_empty()
+                        && let Ok(crop) = PrecisionCrop::extract(&raw_frame, point, 2.0, 88)
+                    {
+                        let sw = crop.source_width.max(1) as f32;
+                        let sh = crop.source_height.max(1) as f32;
+                        let region_norm = [
+                            crop.left as f32 / sw,
+                            crop.top as f32 / sh,
+                            (crop.left + crop.crop_width) as f32 / sw,
+                            (crop.top + crop.crop_height) as f32 / sh,
+                        ];
+                        let zoom_req = PlanRequest {
+                            instruction: format!(
+                                "Precision click verification: locate the exact center of '{target}' using the 2x zoomed crop and return a single `click` in full-screenshot coordinates."
+                            ),
+                            step_index,
+                            frame: raw_frame.clone(),
+                            foreground_process: live_target.window.process_name.clone(),
+                            foreground_title: live_target.window.title.clone(),
+                            foreground_elevated: live_target.window.is_elevated,
+                            is_admin,
+                            high_res: true,
+                            history: Vec::new(),
+                            available_tools: Vec::new(),
+                            tool_descriptors: Vec::new(),
+                            zoom_crop: Some(ZoomCropAttachment {
+                                data_url: crop.encoded.to_data_url(),
+                                caption: format!(
+                                    "2x zoomed precision crop around target '{target}'."
+                                ),
+                                region_norm: Some(region_norm),
+                            }),
+                            miss_cross_hint: None,
+                            working_notes: Vec::new(),
+                            live_screen_context: None,
+                            user_preferences: Vec::new(),
+                            on_aim: None,
+                        };
+                        if let Ok(Ok(refine_resp)) = tokio::time::timeout(
+                            Duration::from_millis(3500),
+                            self.model.plan(&zoom_req),
+                        )
+                        .await
+                        {
+                            total_cost_usd += refine_resp.estimated_cost_usd;
+                            if let Some(refined) =
+                                refine_resp.actions.iter().find_map(|a| match a {
+                                    AgentAction::Click { point: p, .. }
+                                    | AgentAction::ZoomClick { point: p, .. } => Some(*p),
+                                    _ => None,
+                                })
+                            {
+                                let in_crop = refined.x >= (region_norm[0] - 0.04)
+                                    && refined.x <= (region_norm[2] + 0.04)
+                                    && refined.y >= (region_norm[1] - 0.04)
+                                    && refined.y <= (region_norm[3] + 0.04);
+                                if in_crop {
+                                    info!(
+                                        %session_id,
+                                        %target,
+                                        orig_x = point.x,
+                                        orig_y = point.y,
+                                        new_x = refined.x,
+                                        new_y = refined.y,
+                                        "2x precision zoom refined small target click"
+                                    );
+                                    refined_point = refined;
+                                }
+                            }
+                        }
+                    }
                     action = AgentAction::Click {
-                        point,
+                        point: refined_point,
                         button,
                         double,
                     };

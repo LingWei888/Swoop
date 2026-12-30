@@ -255,6 +255,7 @@ impl KeepAliveRealtimeWorker {
             has_connected_once: false,
             last_activity: Instant::now(),
             ping_seq: 0,
+            awaiting_pong: false,
         };
         tokio::spawn(actor.run(cmd_rx));
 
@@ -380,6 +381,7 @@ struct WorkerActor {
     has_connected_once: bool,
     last_activity: Instant,
     ping_seq: u64,
+    awaiting_pong: bool,
 }
 
 impl WorkerActor {
@@ -403,16 +405,24 @@ impl WorkerActor {
                         }
                     }
                     _ = tokio::time::sleep_until(next_heartbeat) => {
+                        if self.awaiting_pong {
+                            warn!("realtime ASR standby heartbeat pong timed out; marking disconnected");
+                            self.awaiting_pong = false;
+                            self.drop_socket_disconnected();
+                            continue;
+                        }
                         self.ping_seq = self.ping_seq.wrapping_add(1);
                         let nonce = self.ping_seq.to_le_bytes().to_vec();
                         match active.stream.send(Message::Ping(nonce.into())).await {
                             Ok(()) => {
+                                self.awaiting_pong = true;
                                 self.update_metrics(|m| m.heartbeat_pings_sent += 1);
                                 next_heartbeat = Instant::now() + self.config.heartbeat_interval;
                                 debug!(seq = self.ping_seq, "sent realtime ASR standby heartbeat ping");
                             }
                             Err(err) => {
                                 warn!(error = %err, "realtime ASR standby heartbeat failed; marking disconnected");
+                                self.awaiting_pong = false;
                                 self.drop_socket_disconnected();
                             }
                         }
@@ -430,6 +440,7 @@ impl WorkerActor {
                                 }
                             }
                             Some(Ok(Message::Pong(_))) => {
+                                self.awaiting_pong = false;
                                 debug!("received realtime ASR standby pong");
                             }
                             Some(Ok(Message::Close(_))) | None => {
@@ -522,6 +533,7 @@ impl WorkerActor {
             target_rate,
         });
         self.has_connected_once = true;
+        self.awaiting_pong = false;
         self.last_activity = Instant::now();
         self.update_metrics(|m| {
             m.connect_count += 1;
@@ -584,6 +596,13 @@ impl WorkerActor {
                             sent_any_audio = true;
                         }
                         None => {
+                            if !sent_any_audio {
+                                // Never send `input_audio_buffer.commit` on an empty buffer.
+                                self.last_activity = Instant::now();
+                                self.awaiting_pong = false;
+                                self.set_state(KeepAliveState::HotStandby);
+                                return Ok(None);
+                            }
                             // End of audio stream: commit buffer and enter final collection phase.
                             let commit_res = if let Some(active) = self.socket.as_mut() {
                                 send_json(&mut active.stream, json!({"type": "input_audio_buffer.commit"})).await

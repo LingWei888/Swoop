@@ -321,6 +321,8 @@ fn raw_tool_specs(coord_space: CoordinateSpace) -> Vec<(&'static str, &'static s
                                 "label": { "type": "string" },
                                 "shape": { "type": "string", "enum": ["ring", "box", "arrow", "line"] },
                                 "duration_ms": { "type": "integer" },
+                                "small": { "type": "boolean", "description": "Set true for tiny/dense UI icons so Swoop zooms 2x before clicking" },
+                                "target": { "type": "string", "description": "Short description of the small target when small=true" },
                                 "summary": { "type": "string" }
                             },
                             "required": ["action"]
@@ -343,7 +345,9 @@ fn raw_tool_specs(coord_space: CoordinateSpace) -> Vec<(&'static str, &'static s
                     "x": { "type": "number", "minimum": 0.0, "description": x_desc },
                     "y": { "type": "number", "minimum": 0.0, "description": y_desc },
                     "button": { "type": "string", "enum": ["left", "right", "middle"], "default": "left" },
-                    "double": { "type": "boolean", "default": false }
+                    "double": { "type": "boolean", "default": false },
+                    "small": { "type": "boolean", "default": false, "description": "Set true for tiny/dense UI controls to trigger 2x zoomed pre-click refinement" },
+                    "target": { "type": "string", "description": "Short name of the target control when small=true" }
                 },
                 "required": ["x", "y"]
             }),
@@ -748,7 +752,12 @@ pub fn parse_tool_call_with_space(
                         img_h,
                         space,
                     )?;
-                    out.push(make_click_action(pt, MouseButton::Left, false));
+                    out.push(make_click_action_from_args(
+                        step,
+                        pt,
+                        MouseButton::Left,
+                        false,
+                    ));
                 }
                 "double_click" | "dblclick" => {
                     let pt = to_normalized_in_space(
@@ -758,7 +767,12 @@ pub fn parse_tool_call_with_space(
                         img_h,
                         space,
                     )?;
-                    out.push(make_click_action(pt, MouseButton::Left, true));
+                    out.push(make_click_action_from_args(
+                        step,
+                        pt,
+                        MouseButton::Left,
+                        true,
+                    ));
                 }
                 "right_click" => {
                     let pt = to_normalized_in_space(
@@ -768,7 +782,12 @@ pub fn parse_tool_call_with_space(
                         img_h,
                         space,
                     )?;
-                    out.push(make_click_action(pt, MouseButton::Right, false));
+                    out.push(make_click_action_from_args(
+                        step,
+                        pt,
+                        MouseButton::Right,
+                        false,
+                    ));
                 }
                 "move" => {
                     let pt = to_normalized_in_space(
@@ -904,7 +923,7 @@ fn parse_single_tool(
                 _ => MouseButton::Left,
             };
             let double = args.get("double").and_then(Value::as_bool).unwrap_or(false);
-            Ok(make_click_action(point, button, double))
+            Ok(make_click_action_from_args(args, point, button, double))
         }
         "move" => {
             let point = to_normalized_in_space(
@@ -1111,11 +1130,33 @@ fn parse_keys_flexible(obj: &Value) -> Result<Vec<String>> {
     bail!("press_hotkey missing 'keys'")
 }
 
-fn make_click_action(point: NormalizedPoint, button: MouseButton, double: bool) -> AgentAction {
-    AgentAction::Click {
-        point,
-        button,
-        double,
+fn make_click_action_from_args(
+    args: &Value,
+    point: NormalizedPoint,
+    button: MouseButton,
+    double: bool,
+) -> AgentAction {
+    let is_small = args.get("small").and_then(Value::as_bool).unwrap_or(false);
+    if is_small {
+        let target = args
+            .get("target")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("small UI control")
+            .to_string();
+        AgentAction::ZoomClick {
+            point,
+            button,
+            double,
+            target,
+        }
+    } else {
+        AgentAction::Click {
+            point,
+            button,
+            double,
+        }
     }
 }
 
