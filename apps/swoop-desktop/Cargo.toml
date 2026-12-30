@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# Enable optional WebRTC H.264 10fps + Opus live multimodal streaming (keeps default binary lean).
+live-webrtc = ["swoop-voice/live-webrtc"]
+
 [build-dependencies]
 winresource.workspace = true
 

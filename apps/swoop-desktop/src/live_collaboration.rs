@@ -18,6 +18,8 @@ use swoop_voice::{
     LIVE_PCM_RATE, LiveSessionAdapter, LiveSessionEvent, LiveSessionProvider,
     RealtimeVoiceProtocol, SteeringController, stream_microphone_pcm16,
 };
+#[cfg(feature = "live-webrtc")]
+use swoop_voice::{LiveTransportEvent, MaskedVideoFrame, WebRtcLiveConfig, WebRtcLiveSession};
 use tokio::sync::{mpsc, watch};
 use tokio::time::{MissedTickBehavior, interval, sleep, timeout};
 use tracing::{info, warn};
@@ -105,6 +107,22 @@ impl LiveCollaboration {
         observations: watch::Sender<Option<LiveScreenObservation>>,
         mut shutdown: watch::Receiver<()>,
     ) {
+        #[cfg(feature = "live-webrtc")]
+        {
+            if self
+                .try_run_webrtc(
+                    platform.as_ref(),
+                    steering.as_ref(),
+                    &masks,
+                    &observations,
+                    &mut shutdown,
+                )
+                .await
+            {
+                return;
+            }
+        }
+
         let mut image_enabled = true;
         let mut settings_shutdown = self.settings_shutdown.clone();
         for attempt in 0..=RECONNECT_DELAYS.len() {
@@ -290,6 +308,186 @@ impl LiveCollaboration {
             }
         }
     }
+
+    /// Optional WebRTC continuous H.264 10fps video + Opus audio transport (`--features live-webrtc`).
+    ///
+    /// Returns `true` if the task ended cleanly on WebRTC (shutdown/stop/completed), or `false`
+    /// if the endpoint does not support WebRTC SDP negotiation so the caller falls back cleanly
+    /// to WebSocket snapshots.
+    #[cfg(feature = "live-webrtc")]
+    async fn try_run_webrtc(
+        &self,
+        platform: &dyn PlatformBackend,
+        steering: &SteeringController,
+        masks: &PrivacyMaskConfig,
+        observations: &watch::Sender<Option<LiveScreenObservation>>,
+        shutdown: &mut watch::Receiver<()>,
+    ) -> bool {
+        // Plain `ws://` endpoints (such as local snapshot relays/tests) use WebSocket directly.
+        if self.endpoint.starts_with("ws://") {
+            return false;
+        }
+        let cfg = WebRtcLiveConfig::new(
+            self.endpoint.clone(),
+            self.api_key.clone(),
+            self.model.clone(),
+            self.language.clone(),
+        );
+        let mut settings_shutdown = self.settings_shutdown.clone();
+        let connected = tokio::select! {
+            biased;
+            _ = shutdown.changed() => return true,
+            _ = settings_shutdown.changed() => return true,
+            res = WebRtcLiveSession::connect_default(&cfg) => res,
+        };
+        let mut session = match connected {
+            Ok(s) => s,
+            Err(err) => {
+                info!(
+                    error = %err,
+                    "WebRTC live SDP unavailable on endpoint; falling back to WebSocket live snapshots"
+                );
+                return false;
+            }
+        };
+
+        info!(
+            video = %session.stats().negotiated_video,
+            "WebRTC live H.264 10fps + Opus collaboration active (with pre-encode privacy masking)"
+        );
+
+        let result = tokio::select! {
+            biased;
+            _ = shutdown.changed() => Ok(()),
+            _ = settings_shutdown.changed() => Ok(()),
+            res = self.drive_webrtc_session(&mut session, platform, steering, masks, observations) => res,
+        };
+        observations.send_replace(None);
+        session.close().await;
+        if let Err(err) = result {
+            warn!(error = %err, "WebRTC live collaboration ended; falling back to WebSocket");
+            return false;
+        }
+        true
+    }
+
+    #[cfg(feature = "live-webrtc")]
+    async fn drive_webrtc_session(
+        &self,
+        session: &mut WebRtcLiveSession,
+        platform: &dyn PlatformBackend,
+        steering: &SteeringController,
+        masks: &PrivacyMaskConfig,
+        observations: &watch::Sender<Option<LiveScreenObservation>>,
+    ) -> Result<()> {
+        let mut video_tick = interval(Duration::from_millis(100)); // up to 10 FPS
+        video_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut health = interval(Duration::from_millis(200));
+        health.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut latest_masked: Option<Arc<ScreenFrame>> = None;
+        let mut mic = None;
+        let mut mic_failed = false;
+        let (audio_tx, mut audio_rx) = mpsc::channel(8);
+        let audio_gap = Arc::new(AtomicBool::new(false));
+        let mut last_audio = Instant::now();
+
+        loop {
+            tokio::select! {
+                incoming = session.next_event() => {
+                    let Some(event) = incoming else {
+                        bail!("WebRTC live event stream closed");
+                    };
+                    match event {
+                        LiveTransportEvent::TranscriptDelta { text, .. } if !text.is_empty() => {
+                            steering.submit_partial_speech(&text);
+                        }
+                        LiveTransportEvent::TranscriptFinal { text, .. } if !text.is_empty() => {
+                            steering.submit_live_input(&text);
+                            if steering.is_stop_requested() {
+                                return Ok(());
+                            }
+                        }
+                        LiveTransportEvent::WatchedScreenEvent { summary, .. } => {
+                            if let (Some(frame), Some(text)) = (latest_masked.clone(), summary) {
+                                observations.send_replace(Some(LiveScreenObservation {
+                                    frame,
+                                    captured_at: Instant::now(),
+                                    text,
+                                }));
+                            }
+                        }
+                        LiveTransportEvent::ScreenObservation(Some(text)) => {
+                            if let Some(frame) = latest_masked.clone() {
+                                observations.send_replace(Some(LiveScreenObservation {
+                                    frame,
+                                    captured_at: Instant::now(),
+                                    text,
+                                }));
+                            }
+                        }
+                        LiveTransportEvent::Disconnected(why) => bail!("{why}"),
+                        LiveTransportEvent::Warning(msg) => warn!(%msg, "WebRTC live warning"),
+                        _ => {}
+                    }
+                }
+                _ = health.tick() => {
+                    if platform.is_cancelled() || steering.is_stop_requested() {
+                        return Ok(());
+                    }
+                    if self.continuous_audio
+                        && mic.is_none()
+                        && !mic_failed
+                        && let Some(lease) = MicrophoneLease::try_acquire()
+                    {
+                        mic = Some(ActiveMicrophone::start(
+                            lease,
+                            self.microphone.clone(),
+                            audio_tx.clone(),
+                            audio_gap.clone(),
+                        ));
+                        last_audio = Instant::now();
+                    }
+                    if mic.is_some() && last_audio.elapsed() >= Duration::from_secs(4) {
+                        warn!("WebRTC live microphone unavailable; continuing video-only");
+                        mic.take();
+                        mic_failed = true;
+                    }
+                }
+                audio = audio_rx.recv(), if mic.is_some() => {
+                    let Some(pcm) = audio else { continue };
+                    last_audio = Instant::now();
+                    session.send_audio_pcm16(&pcm).await?;
+                }
+                _ = video_tick.tick() => {
+                    if let Some(masked) = capture_masked_video_frame(platform, masks).await {
+                        latest_masked = Some(masked.frame().clone());
+                        session.push_masked_frame(masked);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "live-webrtc")]
+async fn capture_masked_video_frame(
+    platform: &dyn PlatformBackend,
+    masks: &PrivacyMaskConfig,
+) -> Option<MaskedVideoFrame> {
+    let mut windows = platform.list_visible_windows().ok()?;
+    let frame = timeout(
+        Duration::from_millis(90),
+        platform.capture_primary_cached(80),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    windows.extend(platform.list_visible_windows().ok()?);
+    let masks = masks.clone();
+    tokio::task::spawn_blocking(move || MaskedVideoFrame::from_raw(frame, &windows, &masks).ok())
+        .await
+        .ok()
+        .flatten()
 }
 
 struct CapturedFrame {
