@@ -12,7 +12,10 @@ pub use mcp::{
     HttpMcpClient, McpClientConfig, McpConnectionSpec, McpProbeSummary, McpRpcError, McpServerInfo,
     StdioMcpClient, ToolRegistry, connect_mcp_server, probe_mcp_server,
 };
-pub use skills::{SkillDefinition, builtin_skills, load_skills, match_skill};
+pub use skills::{
+    SkillDefinition, builtin_skills, custom_skill_ids, delete_custom_skill, load_skills,
+    match_skill, sanitize_skill_id, save_custom_skill,
+};
 
 use anyhow::Result;
 use async_trait::async_trait;

@@ -1,8 +1,9 @@
 //! Reusable declarative Skills / Workflows loaded from local TOML files or built-in templates.
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 /// A reusable desktop workflow / Skill combining natural-language SOP steps with safety bounds.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,6 +155,146 @@ pub fn load_skills(dir: impl AsRef<Path>) -> Result<Vec<SkillDefinition>> {
     Ok(skills)
 }
 
+/// Normalize a user-provided skill identifier into a safe ASCII filename slug (`[a-z0-9_-]`).
+pub fn sanitize_skill_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in raw.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if (ch == '-' || ch == '_' || ch.is_whitespace()) && !out.is_empty() && !prev_sep {
+            out.push('-');
+            prev_sep = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Return the set of skill IDs currently defined by `.toml` files in `dir`.
+pub fn custom_skill_ids(dir: impl AsRef<Path>) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let dir = dir.as_ref();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return ids;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("toml")
+            && let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(skill) = toml::from_str::<SkillDefinition>(&raw)
+        {
+            ids.insert(skill.id);
+        }
+    }
+    ids
+}
+
+/// Persist a custom (or built-in override) skill as `<id>.toml` inside `dir`.
+pub fn save_custom_skill(dir: impl AsRef<Path>, skill: &SkillDefinition) -> Result<PathBuf> {
+    let clean_id = sanitize_skill_id(&skill.id);
+    if clean_id.is_empty() {
+        bail!("skill id must contain ASCII letters or digits");
+    }
+    if skill.name.trim().is_empty() {
+        bail!("skill name is required");
+    }
+    if skill.steps.is_empty() {
+        bail!("at least one step is required");
+    }
+
+    let dir = dir.as_ref();
+    std::fs::create_dir_all(dir)
+        .with_context(|| format!("could not create skills directory {}", dir.display()))?;
+
+    let mut normalized = skill.clone();
+    normalized.id = clean_id.clone();
+    normalized.name = normalized.name.trim().to_string();
+    normalized.description = normalized.description.trim().to_string();
+    normalized.triggers = normalized
+        .triggers
+        .into_iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+    normalized.steps = normalized
+        .steps
+        .into_iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    normalized.preferred_tools = normalized
+        .preferred_tools
+        .into_iter()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    if normalized.steps.is_empty() {
+        bail!("at least one non-empty step is required");
+    }
+
+    let target_path = dir.join(format!("{clean_id}.toml"));
+
+    // Clean up any stale custom file under a different filename that holds the same skill ID.
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path != target_path
+                && path.extension().and_then(|e| e.to_str()) == Some("toml")
+                && let Ok(raw) = std::fs::read_to_string(&path)
+                && let Ok(existing) = toml::from_str::<SkillDefinition>(&raw)
+                && existing.id.eq_ignore_ascii_case(&clean_id)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    let serialized =
+        toml::to_string_pretty(&normalized).context("failed to serialize skill definition")?;
+    std::fs::write(&target_path, serialized)
+        .with_context(|| format!("failed to write skill file {}", target_path.display()))?;
+    Ok(target_path)
+}
+
+/// Delete a custom `.toml` skill matching `id` from `dir`. Returns `true` if a file was removed.
+pub fn delete_custom_skill(dir: impl AsRef<Path>, id: &str) -> Result<bool> {
+    let dir = dir.as_ref();
+    if !dir.exists() {
+        return Ok(false);
+    }
+    let clean_id = sanitize_skill_id(id);
+    let mut removed = false;
+
+    if !clean_id.is_empty() {
+        let direct = dir.join(format!("{clean_id}.toml"));
+        if direct.exists() {
+            std::fs::remove_file(&direct)
+                .with_context(|| format!("failed to remove skill file {}", direct.display()))?;
+            removed = true;
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("toml")
+                && let Ok(raw) = std::fs::read_to_string(&path)
+                && let Ok(existing) = toml::from_str::<SkillDefinition>(&raw)
+                && (existing.id.eq_ignore_ascii_case(id.trim())
+                    || (!clean_id.is_empty() && existing.id.eq_ignore_ascii_case(&clean_id)))
+            {
+                std::fs::remove_file(&path)
+                    .with_context(|| format!("failed to remove skill file {}", path.display()))?;
+                removed = true;
+            }
+        }
+    }
+
+    Ok(removed)
+}
+
 /// Find the best matching skill for a user instruction based on trigger keywords.
 pub fn match_skill<'a>(
     skills: &'a [SkillDefinition],
@@ -200,6 +341,49 @@ mod tests {
 
         assert_eq!(skills.len(), builtin_skills().len());
         assert!(skills.iter().any(|skill| skill.id == "meeting-notes"));
+        std::fs::remove_dir_all(dir).expect("test skills directory should be removed");
+    }
+
+    #[test]
+    fn saves_reloads_and_deletes_custom_skill() {
+        let dir = std::env::temp_dir().join(format!(
+            "swoop-skills-crud-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be available")
+                .as_nanos()
+        ));
+        let skill = SkillDefinition {
+            id: "Daily Report!".into(),
+            name: "Daily Report Helper".into(),
+            description: "Compile daily standup notes.".into(),
+            triggers: vec!["日报".into(), "daily report".into()],
+            steps: vec![
+                "Review completed tasks.".into(),
+                "Summarize blockers.".into(),
+            ],
+            preferred_tools: vec!["filesystem:read_text".into()],
+            require_confirmation: true,
+        };
+        let path = save_custom_skill(&dir, &skill).expect("custom skill should save");
+        assert!(path.ends_with("daily-report.toml"));
+
+        let custom_ids = custom_skill_ids(&dir);
+        assert!(custom_ids.contains("daily-report"));
+
+        let loaded = load_skills(&dir).expect("skills should reload");
+        let saved = loaded
+            .iter()
+            .find(|s| s.id == "daily-report")
+            .expect("saved custom skill should be present");
+        assert_eq!(saved.name, "Daily Report Helper");
+        assert!(saved.require_confirmation);
+        assert_eq!(saved.preferred_tools, vec!["filesystem:read_text"]);
+
+        let removed = delete_custom_skill(&dir, "daily-report").expect("delete should succeed");
+        assert!(removed);
+        assert!(!custom_skill_ids(&dir).contains("daily-report"));
         std::fs::remove_dir_all(dir).expect("test skills directory should be removed");
     }
 }
