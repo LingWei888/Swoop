@@ -72,7 +72,7 @@ impl PrecisionCrop {
 
         let resized = dst.into_vec();
         let mut rgb = Vec::with_capacity((out_w * out_h * 3) as usize);
-        for px in resized.chunks_exact(4) {
+        for px in resized.as_chunks::<4>().0 {
             rgb.push(px[2]);
             rgb.push(px[1]);
             rgb.push(px[0]);

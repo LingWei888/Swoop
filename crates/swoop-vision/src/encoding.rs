@@ -146,7 +146,7 @@ pub fn encode_bgra_to_jpeg(
     // Convert BGRA -> RGB tightly packed for JPEG encoder.
     let pixel_count = (dst_w as usize) * (dst_h as usize);
     let mut rgb = Vec::with_capacity(pixel_count * 3);
-    for px in bgra_resized.chunks_exact(4) {
+    for px in bgra_resized.as_chunks::<4>().0 {
         rgb.push(px[2]); // R
         rgb.push(px[1]); // G
         rgb.push(px[0]); // B
@@ -188,7 +188,7 @@ mod tests {
     fn encodes_raw_bgra_frame_to_valid_jpeg() {
         let (w, h) = (320, 180);
         let mut bgra = vec![0u8; (w * h * 4) as usize];
-        for (idx, px) in bgra.chunks_exact_mut(4).enumerate() {
+        for (idx, px) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             px[0] = (idx % 255) as u8;
             px[1] = ((idx / 3) % 255) as u8;
             px[2] = 200;

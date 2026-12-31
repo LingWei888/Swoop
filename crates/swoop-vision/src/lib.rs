@@ -176,7 +176,7 @@ impl ScreenFrame {
                     .into_rgba8();
             (self.width, self.height) = decoded.dimensions();
             self.bytes = decoded.into_raw();
-            for px in self.bytes.chunks_exact_mut(4) {
+            for px in self.bytes.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
             self.format = FrameFormat::RawBgra;

@@ -108,7 +108,7 @@ pub fn apply_privacy_masks(
         for y in top..bottom {
             let row_start = (y as usize) * stride + (left as usize) * 4;
             let row_end = (y as usize) * stride + (right as usize) * 4;
-            for px in frame.bytes[row_start..row_end].chunks_exact_mut(4) {
+            for px in frame.bytes[row_start..row_end].as_chunks_mut::<4>().0 {
                 px[0] = 16; // B
                 px[1] = 12; // G
                 px[2] = 12; // R

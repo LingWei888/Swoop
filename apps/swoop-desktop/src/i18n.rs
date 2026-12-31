@@ -1,5 +1,7 @@
 //! Multi-language i18n resolution and native desktop copy (zh-CN / en-US / zh-TW / ja-JP).
 
+#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

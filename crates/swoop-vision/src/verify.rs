@@ -72,8 +72,10 @@ impl PatchSnapshot {
                 ((self.top as usize + row) * current.width as usize + self.left as usize) * 4;
             let n = self.width as usize * 4;
             for (a, b) in current.bytes[offset..offset + n]
-                .chunks_exact(4)
-                .zip(self.bgra[row * n..row * n + n].chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(self.bgra[row * n..row * n + n].as_chunks::<4>().0.iter())
             {
                 let d = (0..3).map(|i| u16::from(a[i].abs_diff(b[i]))).sum::<u16>();
                 changed += usize::from(d > 48);
@@ -117,7 +119,12 @@ impl PatchSnapshot {
             let cur_row = &current.bytes[cur_off..cur_off + (self.width as usize) * 4];
             let pat_row = &self.bgra[pat_off..pat_off + (self.width as usize) * 4];
 
-            for (c_px, p_px) in cur_row.chunks_exact(4).zip(pat_row.chunks_exact(4)) {
+            for (c_px, p_px) in cur_row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(pat_row.as_chunks::<4>().0.iter())
+            {
                 diff_sum += u64::from(c_px[0].abs_diff(p_px[0]))
                     + u64::from(c_px[1].abs_diff(p_px[1]))
                     + u64::from(c_px[2].abs_diff(p_px[2]));

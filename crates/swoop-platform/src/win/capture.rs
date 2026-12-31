@@ -468,7 +468,9 @@ fn find_dxgi_output(display: &DisplayInfo) -> Result<(IDXGIAdapter1, IDXGIOutput
 }
 
 fn is_all_black(bgra: &[u8]) -> bool {
-    bgra.chunks_exact(4)
+    bgra.as_chunks::<4>()
+        .0
+        .iter()
         .step_by(64)
         .all(|px| px[0] == 0 && px[1] == 0 && px[2] == 0)
 }
