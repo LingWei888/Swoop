@@ -152,16 +152,11 @@ fn matches_filesystem_intent(inst: &str, proc_name: &str, title: &str) -> bool {
             && title != "desktop"
             && title != "桌面"
             && title != "program manager");
-    if in_file_manager
+    in_file_manager
         && contains_any(
             inst,
             &["找", "搜", "查", "列", "打开", "find", "search", "list"],
         )
-    {
-        return true;
-    }
-
-    false
 }
 
 fn matches_table_intent(inst: &str, proc_name: &str) -> bool {

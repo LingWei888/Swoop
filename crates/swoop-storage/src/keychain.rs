@@ -3,7 +3,9 @@
 #![cfg(not(target_os = "windows"))]
 
 use crate::SecretVault;
-use anyhow::{Context, Result, bail};
+#[cfg(target_os = "macos")]
+use anyhow::Context;
+use anyhow::{Result, bail};
 use std::path::{Path, PathBuf};
 
 /// macOS Keychain-backed [`SecretVault`] using the native `security` CLI.
