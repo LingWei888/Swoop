@@ -682,16 +682,29 @@ mod tests {
 
         let wav_path =
             std::env::temp_dir().join(format!("swoop-test-tts-{}.wav", std::process::id()));
+        let escaped_wav = wav_path.to_string_lossy().replace('\'', "''");
         let script = format!(
-            "Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.SetOutputToWaveFile('{}'); $s.Speak('打开浏览器'); $s.Dispose()",
-            wav_path.to_string_lossy().replace('\'', "''")
+            concat!(
+                "Add-Type -AssemblyName System.Speech; ",
+                "$rec = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers() | Select-Object -First 1; ",
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ",
+                "$voice = if ($rec) {{ $s.GetInstalledVoices() | Where-Object {{ $_.Enabled -and $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $rec.Culture.TwoLetterISOLanguageName }} | Select-Object -First 1 }} else {{ $null }}; ",
+                "$phrase = if ($rec -and $rec.Culture.TwoLetterISOLanguageName -eq 'zh') {{ '打开浏览器' }} else {{ 'open browser' }}; ",
+                "if ($voice) {{ $s.SelectVoice($voice.VoiceInfo.Name) }}; ",
+                "$s.SetOutputToWaveFile('{wav}'); ",
+                "$s.Speak($phrase); ",
+                "$s.Dispose(); ",
+                "if ($rec -and $voice) {{ Write-Output 'MATCHED' }} else {{ Write-Output 'UNMATCHED' }}"
+            ),
+            wav = escaped_wav
         );
-        let status = std::process::Command::new("powershell")
+        let output = std::process::Command::new("powershell")
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .creation_flags(CREATE_NO_WINDOW)
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success());
+        let has_matching_voice = String::from_utf8_lossy(&output.stdout).contains("MATCHED");
 
         let bytes = std::fs::read(&wav_path).unwrap();
         let _ = std::fs::remove_file(&wav_path);
@@ -718,9 +731,11 @@ mod tests {
         .await
         .expect("SystemSpeechRecognizer should finish quickly without hanging")
         .unwrap();
-        assert!(
-            !text.trim().is_empty(),
-            "expected recognized text from synthesized speech"
-        );
+        if has_matching_voice {
+            assert!(
+                !text.trim().is_empty(),
+                "expected recognized text from synthesized speech"
+            );
+        }
     }
 }
